@@ -1,7 +1,10 @@
-from datetime import date, datetime
+import asyncio
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from salesbot.domain import HoldboostDay, PlayerokDay
 from salesbot.service import AnalyticsService
@@ -120,3 +123,112 @@ async def test_failed_refresh_does_not_send_stale_values_as_success(settings, db
     assert db.get(DAY)["sync_status"] == "partial"
     assert db.get(DAY)["revenue"] == 1000
     assert db.get(DAY)["notified_at"] is None
+
+
+async def test_startup_collects_previous_seven_complete_days_before_noon_and_sends_one_summary(settings, db):
+    settings.initial_date = None
+    service, p, h, send = make_service(settings, db, PlayerokDay(Decimal("94"), 1))
+    now = datetime(2026, 12, 7, 8, 0, tzinfo=ZONE)
+    await service.startup(now)
+    expected = [date(2026, 11, 30) + timedelta(days=i) for i in range(7)]
+    assert [call.args[0] for call in p.collect.await_args_list] == expected
+    assert [row["day"] for row in db.rows(expected[0], expected[-1])] == list(map(str, expected))
+    assert db.get(now.date()) is None
+    assert send.await_count == 1
+    report = send.call_args.args[0]
+    assert "30.11.2026 — 06.12.2026" in report
+    assert "658.00" in report
+    assert db.setting("startup_history")["reported"] is True
+    assert all(db.get(day)["notified_at"] for day in expected)
+
+
+async def test_startup_zero_week_is_saved_without_sending(settings, db):
+    settings.initial_date = None
+    service, p, h, send = make_service(settings, db)
+    await service.startup(datetime(2026, 12, 7, 8, 0, tzinfo=ZONE))
+    assert p.collect.await_count == 7
+    assert len(db.rows(date(2026, 11, 30), date(2026, 12, 6))) == 7
+    assert db.setting("startup_history")["reported"] is True
+    send.assert_not_awaited()
+
+
+async def test_restart_does_not_repeat_completed_bootstrap(settings, db):
+    settings.initial_date = None
+    service, p, h, send = make_service(settings, db, PlayerokDay(Decimal("94"), 1))
+    await service.startup(datetime(2026, 12, 7, 8, 0, tzinfo=ZONE))
+    restarted, new_p, new_h, new_send = make_service(settings, db)
+    await restarted.startup(datetime(2026, 12, 8, 8, 0, tzinfo=ZONE))
+    new_p.collect.assert_not_awaited()
+    new_send.assert_not_awaited()
+    assert db.setting("startup_history")["end"] == "2026-12-06"
+
+
+async def test_upgrade_extends_old_saved_initial_date_to_include_previous_week(settings, db):
+    settings.initial_date = None
+    db.set_setting("initial_date", "2026-12-06")
+    service, p, h, send = make_service(settings, db)
+    await service.startup(datetime(2026, 12, 7, 8, 0, tzinfo=ZONE))
+    assert db.setting("initial_date") == "2026-11-30"
+    assert p.collect.await_count == 7
+
+
+async def test_explicit_initial_date_is_respected_during_bootstrap(settings, db):
+    settings.initial_date = date(2026, 12, 5)
+    service, p, h, send = make_service(settings, db)
+    await service.startup(datetime(2026, 12, 7, 8, 0, tzinfo=ZONE))
+    assert [call.args[0] for call in p.collect.await_args_list] == [date(2026, 12, 5), date(2026, 12, 6)]
+
+
+async def test_bootstrap_resumes_in_batches_and_summary_delivery_is_retryable(settings, db):
+    settings.initial_date = None
+    settings.catchup_batch = 2
+    service, p, h, send = make_service(settings, db, PlayerokDay(Decimal("94"), 1))
+    now = datetime(2026, 12, 7, 8, 0, tzinfo=ZONE)
+    await service.startup(now)
+    send.assert_not_awaited()
+    await service.scheduled(now)
+    await service.scheduled(now)
+    send.assert_not_awaited()
+    send.side_effect = RuntimeError("Telegram offline")
+    await service.scheduled(now)
+    assert p.collect.await_count == 7
+    assert db.setting("startup_history")["reported"] is False
+    send.side_effect = None
+    await service.scheduled(now)
+    assert p.collect.await_count == 7
+    assert send.await_count == 2
+    assert db.setting("startup_history")["reported"] is True
+
+
+async def test_daily_noon_schedule_continues_after_bootstrap(settings, db):
+    settings.initial_date = None
+    service, p, h, send = make_service(settings, db, PlayerokDay(Decimal("94"), 1))
+    await service.startup(datetime(2026, 12, 7, 8, 0, tzinfo=ZONE))
+    await service.scheduled(datetime(2026, 12, 8, 11, 59, tzinfo=ZONE))
+    assert p.collect.await_count == 7
+    await service.scheduled(datetime(2026, 12, 8, 12, 0, tzinfo=ZONE))
+    assert p.collect.await_count == 8
+    assert p.collect.call_args.args[0] == date(2026, 12, 7)
+    assert send.await_count == 2
+
+
+async def test_interrupted_bootstrap_can_resume_on_same_day(settings, db):
+    settings.initial_date = None
+    service, p, h, send = make_service(settings, db)
+    started = asyncio.Event()
+
+    async def interrupted(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    p.collect.side_effect = interrupted
+    now = datetime(2026, 12, 7, 8, 0, tzinfo=ZONE)
+    task = asyncio.create_task(service.startup(now))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    restarted, new_p, new_h, new_send = make_service(settings, db)
+    await restarted.startup(now)
+    assert new_p.collect.await_count == 7
+    assert db.setting("startup_history")["reported"] is True

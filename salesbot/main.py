@@ -124,7 +124,7 @@ async def main():
             ]
         )
         scheduler.start()
-        startup_task = asyncio.create_task(service.scheduled())
+        startup_task = asyncio.create_task(service.startup())
         await dispatcher.start_polling(bot, close_bot_session=False, tasks_concurrency_limit=4)
     finally:
         if scheduler.running:

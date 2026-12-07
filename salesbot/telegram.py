@@ -273,7 +273,7 @@ def build_router(service, db, settings, reschedule):
             f"<b>Настройки</b>\nЧасовой пояс: {escape(service.zone.key)}\n"
             f"Ежедневный отчёт: {db.setting('report_time', settings.report_time)}\n"
             f"Дубликаты: {db.setting('duplicate_mode', settings.duplicate_mode)}\n"
-            f"Начало истории: {db.setting('initial_date', str(settings.initial_date or 'вчера при первом запуске'))}\n"
+            f"Начало истории: {db.setting('initial_date', str(settings.initial_date or 'за 7 дней до первого запуска'))}\n"
             "Меняются: report_time HH:MM, duplicate_mode update|skip.\n"
             "Пример: /set report_time 12:00\n"
             "Ключи API, адресат и часовой пояс задаются в .env с перезапуском сервиса. "

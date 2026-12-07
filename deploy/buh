@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SERVICE="playerok-analytics.service"
+
+usage() {
+    printf 'Использование: buh {start|stop|restart|status|log}\n'
+}
+
+privileged() {
+    if (( EUID == 0 )); then
+        "$@"
+    elif command -v sudo >/dev/null; then
+        sudo -- "$@"
+    else
+        printf 'Нужны права root. Выполните команду от root или установите sudo.\n' >&2
+        return 1
+    fi
+}
+
+(( $# == 1 )) || { usage >&2; exit 2; }
+case "$1" in
+    start|stop|restart)
+        privileged systemctl "$1" "$SERVICE"
+        ;;
+    status)
+        # systemctl returns 3 for an installed, stopped service; preserve that status.
+        privileged systemctl status --no-pager --full "$SERVICE"
+        ;;
+    log)
+        privileged journalctl --unit="$SERVICE" --lines=100 --follow --no-pager
+        ;;
+    --help|-h|help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

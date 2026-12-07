@@ -3,7 +3,7 @@ import logging
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from salesbot.reports import daily_report
+from salesbot.reports import daily_report, period_report
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,40 @@ class AnalyticsService:
                 if await self.notify(daily_report(self.db, day)):
                     self.db.mark_notified(day)
 
+    async def startup(self, now=None):
+        """Bootstrap the previous seven complete calendar days once, including before noon."""
+        now = (now or datetime.now(self.zone)).astimezone(self.zone)
+        if self.db.setting("startup_history") is None:
+            start = now.date() - timedelta(days=7)
+            end = now.date() - timedelta(days=1)
+            if self.settings.initial_date:
+                start = max(start, self.settings.initial_date)
+            if start <= end:
+                self.db.set_setting(
+                    "startup_history", {"start": str(start), "end": str(end), "reported": False}
+                )
+                first = self.db.setting("initial_date")
+                desired = self.settings.initial_date or start
+                if first is None or desired < date.fromisoformat(first):
+                    self.db.set_setting("initial_date", str(desired))
+        await self.scheduled(now)
+
+    async def deliver_startup_history(self, history):
+        start, end = date.fromisoformat(history["start"]), date.fromisoformat(history["end"])
+        rows = self.db.rows(start, end)
+        if len(rows) != (end - start).days + 1 or any(
+            row["sync_status"] not in {"ok", "manual"} for row in rows
+        ):
+            return
+        if any(row["revenue"] != 0 or row["operation_count"] != 0 for row in rows):
+            report = "<b>📚 История перед первым запуском</b>\n" + period_report(self.db, start, end)
+            if not await self.notify(report):
+                return
+        # The summary replaces seven separate daily messages. Persist completion across restarts.
+        for row in rows:
+            self.db.mark_notified(row["day"])
+        self.db.set_setting("startup_history", {**history, "reported": True})
+
     async def scheduled(self, now=None):
         if self.scheduled_lock.locked():
             return
@@ -93,15 +127,20 @@ class AnalyticsService:
                 now = now.astimezone(self.zone)
                 clock = self.db.setting("report_time", self.settings.report_time)
                 last_due = now.date() - timedelta(days=1 if now.strftime("%H:%M") >= clock else 2)
+                history = self.db.setting("startup_history")
+                pending_history = history and not history["reported"]
+                if pending_history:
+                    last_due = max(last_due, date.fromisoformat(history["end"]))
                 first = self.db.setting("initial_date")
                 if first is None:
-                    first = str(self.settings.initial_date or (now.date() - timedelta(days=1)))
+                    first = str(self.settings.initial_date or (now.date() - timedelta(days=7)))
                     self.db.set_setting("initial_date", first)
                 day = date.fromisoformat(first)
                 collected = 0
                 # Completed rows are scanned cheaply; only missing dates incur API work.
                 while day <= last_due:
                     row = self.db.get(day)
+                    in_history = pending_history and history["start"] <= str(day) <= history["end"]
                     if (
                         row is None
                         or row["sync_status"] == "partial"
@@ -113,14 +152,16 @@ class AnalyticsService:
                         if self.db.setting(attempt_key) != str(now.date()):
                             if collected >= self.settings.catchup_batch:
                                 break
-                            self.db.set_setting(attempt_key, str(now.date()))
                             # Finalize an earlier intraday snapshot, even in skip mode.
-                            await self.collect(day, automatic=True, force=True)
+                            await self.collect(day, automatic=not in_history, force=True)
+                            self.db.set_setting(attempt_key, str(now.date()))
                             self.db.set_setting(f"finalized:{day}", True)
                             collected += 1
-                    else:
+                    elif not in_history:
                         await self.deliver(day)
                     day += timedelta(days=1)
+                if pending_history:
+                    await self.deliver_startup_history(history)
             except Exception as exc:
                 logger.exception("Scheduled collection failed")
                 message = self.redact(f"{type(exc).__name__}: {exc}")
