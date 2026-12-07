@@ -1,0 +1,63 @@
+import asyncio
+
+from salesbot.domain import aggregate_playerok
+
+
+class PlayerokClient:
+    def __init__(self, settings, account_factory=None):
+        self.settings = settings
+        self.account_factory = account_factory
+        self.lock = asyncio.Lock()
+        self.account = None
+
+    def _collect(self, day, zone):
+        if self.account is None:
+            if self.account_factory is None:
+                from playerokapi.account import Account
+
+                self.account_factory = Account
+            token = self.settings.playerok_token.get_secret_value()
+            cookies = self.settings.playerok_cookies.get_secret_value()
+            if not token and not cookies:
+                raise ValueError("Не заполнены PLAYEROK_TOKEN / PLAYEROK_COOKIES в .env")
+            self.account = self.account_factory(
+                token=token or None,
+                cookies=cookies or None,
+                user_agent=self.settings.playerok_user_agent,
+                proxy=self.settings.playerok_proxy.get_secret_value() or None,
+                requests_timeout=self.settings.request_timeout,
+            ).get()
+        # Full current history is intentional: later SELL records for a frozen deal
+        # must retain the original day's anchor without a persistent order ledger.
+        transactions = []
+        cursor = None
+        cursors = set()
+        for _ in range(self.settings.max_pages):
+            page = self.account.get_transactions(count=24, after_cursor=cursor)
+            transactions.extend(page.transactions)
+            info = page.page_info
+            if not info.has_next_page:
+                break
+            cursor = info.end_cursor
+            if not cursor or cursor in cursors or not page.transactions:
+                raise ValueError("Playerok: пагинация зациклилась или вернула пустую страницу")
+            cursors.add(cursor)
+        else:
+            raise ValueError("Playerok: достигнут MAX_PAGES; неполные суммы не сохраняются")
+        products = {}
+
+        def lookup(deal_id):
+            if deal_id not in products:
+                deal = self.account.get_deal(deal_id)
+                if deal.item is None:
+                    products[deal_id] = ("unknown", "Товар не указан API")
+                else:
+                    # A listing may be re-created with a new id; only identical ids are merged.
+                    products[deal_id] = (str(deal.item.id), deal.item.name)
+            return products[deal_id]
+
+        return aggregate_playerok(transactions, day, zone, lookup)
+
+    async def collect(self, day, zone):
+        async with self.lock:
+            return await asyncio.to_thread(self._collect, day, zone)

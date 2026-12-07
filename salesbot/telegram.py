@@ -1,0 +1,445 @@
+import logging
+import shlex
+from datetime import date, timedelta
+from html import escape
+
+from aiogram import BaseMiddleware, F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+)
+
+from salesbot.config import Settings
+from salesbot.domain import money, rub
+from salesbot.reports import daily_report, period_report, top_text
+
+logger = logging.getLogger(__name__)
+MENU = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text="📊 Собрать отчёт"), KeyboardButton(text="🔄 Обновить")],
+        [KeyboardButton(text="📈 Статистика"), KeyboardButton(text="🏆 Топ товаров")],
+        [KeyboardButton(text="➕ Расход"), KeyboardButton(text="✏️ Исправить день")],
+        [KeyboardButton(text="⚙️ Настройки"), KeyboardButton(text="📤 Экспорт")],
+        [KeyboardButton(text="⚠️ Ошибки"), KeyboardButton(text="❓ Помощь")],
+    ],
+    resize_keyboard=True,
+)
+
+
+def periods(prefix):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=label, callback_data=f"{prefix}:{value}") for label, value in row]
+            for row in [
+                [("Сегодня", "today"), ("Вчера", "yesterday")],
+                [("7 дней", "week"), ("30 дней", "month")],
+                [("Всё время", "all")],
+            ]
+        ]
+    )
+
+
+class AdminOnly(BaseMiddleware):
+    def __init__(self, admin_id):
+        self.admin_id = admin_id
+
+    async def __call__(self, handler, event, data):
+        user = event.from_user
+        message = event.message if isinstance(event, CallbackQuery) else event
+        if not user or user.id != self.admin_id or not message or message.chat.type != "private":
+            if isinstance(event, CallbackQuery):
+                await event.answer("Нет доступа", show_alert=True)
+            return
+        return await handler(event, data)
+
+
+class Entry(StatesGroup):
+    expense = State()
+    correction = State()
+    choose_day = State()
+    setting = State()
+
+
+FIELDS = [
+    ("playerok_expense", "Расходы Playerok на продвижение, ₽"),
+    ("revenue", "Итоговая выручка Playerok ПОСЛЕ комиссии 6%, ₽ (может быть отрицательной)"),
+    ("operation_count", "Количество учтённых операций (целое число)"),
+    ("holdboost_expense", "Расходы HoldBoost, ₽"),
+    ("extra_adjustment", "Дополнительные расходы, ₽, сверх уже добавленных через /add_expense"),
+]
+
+HELP = (
+    "<b>Управление аналитикой</b>\n"
+    "/report [дата] — собрать день (по умолчанию вчера)\n"
+    "/refresh [дата] — обновить вопреки режиму skip\n"
+    "/today, /yesterday — сохранённый отчёт\n"
+    "/stats, /week, /month, /all — сохранённая статистика\n"
+    "/top — топ товаров за выбранный период\n"
+    "/add_expense — добавить расход\n"
+    "/expenses [дата] — расходы с ID\n"
+    "/delete_expense ID — удалить ошибочный расход\n"
+    "/fix [дата] — пошагово исправить дневные суммы\n"
+    "/clear_overrides дата — убрать ручные корректировки\n"
+    "/backfill начало конец — собрать до 31 дня истории\n"
+    "/settings — настройки; /set ключ значение — изменить\n"
+    "/export — CSV; /errors — последние ошибки\n"
+    "/cancel — отменить ввод\n\n"
+    "Даты: YYYY-MM-DD. Неделя и месяц — последние 7 и 30 календарных дней, включая сегодня. "
+    "«Всё время» означает собранную историю. Сегодняшний отчёт предварительный. "
+    "Для нового сбора используйте /report."
+)
+
+
+def build_router(service, db, settings, reschedule):
+    router = Router()
+    router.message.outer_middleware(AdminOnly(settings.admin_id))
+    router.callback_query.outer_middleware(AdminOnly(settings.admin_id))
+
+    def parse_day(value=None):
+        day = date.fromisoformat(value) if value else service.today() - timedelta(days=1)
+        if day > service.today():
+            raise ValueError("Нельзя собирать будущую дату")
+        return day
+
+    def args(message):
+        return message.text.split(maxsplit=1)[1].strip() if len(message.text.split(maxsplit=1)) > 1 else ""
+
+    def bounds(period):
+        today = service.today()
+        if period == "today":
+            return today, today
+        if period == "yesterday":
+            return today - timedelta(days=1), today - timedelta(days=1)
+        if period in {"week", "month"}:
+            return today - timedelta(days=6 if period == "week" else 29), today
+        if period == "all":
+            return db.first_day() or today, today
+        raise ValueError("Неизвестный период")
+
+    async def show_period(message, period):
+        start, end = bounds(period)
+        await message.answer(daily_report(db, start) if start == end else period_report(db, start, end))
+
+    async def question(message, state):
+        data = await state.get_data()
+        index = data["index"]
+        key, label = FIELDS[index]
+        row = db.get(data["day"])
+        value = row["overrides"].get(key, 0) if key == "extra_adjustment" else row[key]
+        current = (
+            "нет данных" if value is None else (str(value) if key == "operation_count" else str(rub(value)))
+        )
+        await message.answer(
+            f"{label}\nТекущее: {current}.\nОтправьте число или «-», чтобы оставить. /cancel — отмена."
+        )
+
+    async def start_fix(message, state, day):
+        db.ensure(day)
+        await state.set_state(Entry.correction)
+        await state.set_data({"day": str(day), "index": 0, "values": {}})
+        await message.answer(
+            f"Корректировка {day}. Все суммы итоговые; дополнительная комиссия не вычитается."
+        )
+        await question(message, state)
+
+    @router.message(CommandStart())
+    @router.message(Command("help"))
+    @router.message(F.text == "❓ Помощь")
+    async def start(message: Message, state: FSMContext):
+        await state.clear()
+        await message.answer(HELP, reply_markup=MENU)
+
+    @router.message(Command("cancel"))
+    async def cancel(message: Message, state: FSMContext):
+        await state.clear()
+        await message.answer("Ввод отменён.", reply_markup=MENU)
+
+    @router.message(Command("report", "refresh"))
+    @router.message(F.text.in_({"📊 Собрать отчёт", "🔄 Обновить"}))
+    async def collect(message: Message, state: FSMContext):
+        await state.clear()
+        try:
+            day = parse_day(args(message) if message.text.startswith("/") else None)
+            force = message.text.startswith("/refresh") or message.text == "🔄 Обновить"
+            mode = db.setting("duplicate_mode", settings.duplicate_mode)
+            await message.answer(
+                f"Собираю {day}. Режим: {'принудительное обновление' if force else mode}. "
+                "При сбое будут повторные попытки."
+            )
+            await service.collect(day, force=force)
+            await message.answer(daily_report(db, day))
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}")
+
+    @router.message(Command("today", "yesterday", "week", "month", "all"))
+    async def stats_command(message: Message):
+        await show_period(message, message.text.split()[0].split("@")[0][1:])
+
+    @router.message(Command("stats"))
+    @router.message(F.text == "📈 Статистика")
+    async def stats_menu(message: Message):
+        await message.answer("Выберите период:", reply_markup=periods("stats"))
+
+    @router.callback_query(F.data.startswith("stats:"))
+    async def stats_callback(callback: CallbackQuery):
+        await callback.answer()
+        await show_period(callback.message, callback.data.split(":")[1])
+
+    @router.message(Command("top"))
+    @router.message(F.text == "🏆 Топ товаров")
+    async def top_menu(message: Message):
+        await message.answer("Топ по итоговой выручке. Выберите период:", reply_markup=periods("top"))
+
+    @router.callback_query(F.data.startswith("top:"))
+    async def top_callback(callback: CallbackQuery):
+        await callback.answer()
+        start, end = bounds(callback.data.split(":")[1])
+        await callback.message.answer(
+            f"<b>Топ-5 {start} — {end}</b>\n{top_text(db.products(start, end))}\n"
+            "По данным API за собранные дни."
+        )
+
+    @router.message(Command("add_expense"))
+    @router.message(F.text == "➕ Расход")
+    async def expense_start(message: Message, state: FSMContext):
+        await state.set_state(Entry.expense)
+        await message.answer(
+            "Введите: дата сумма категория [заметка]. Категорию из нескольких слов заключите "
+            "в кавычки.\nПример: <code>2026-12-05 250 реклама баннер</code>\n/cancel — отмена."
+        )
+
+    @router.message(Command("expenses"))
+    async def expenses(message: Message):
+        try:
+            day = parse_day(args(message))
+            rows = db.expenses(day)
+            text = "\n".join(
+                f"#{r['id']} {escape(r['category'])}: {rub(r['amount'])} ₽ {escape(r['note'][:100])}"
+                for r in rows[:10]
+            )
+            await message.answer(f"Последние расходы за {day}:\n{text}" if rows else "Расходов нет.")
+        except ValueError as exc:
+            await message.answer(escape(str(exc)))
+
+    @router.message(Command("delete_expense"))
+    async def delete_expense(message: Message):
+        try:
+            db.delete_expense(int(args(message)))
+            await message.answer("Расход удалён, дневной итог пересчитан.")
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}. Формат: /delete_expense ID")
+
+    @router.message(Command("fix"))
+    @router.message(F.text == "✏️ Исправить день")
+    async def fix(message: Message, state: FSMContext):
+        try:
+            if message.text == "✏️ Исправить день":
+                await state.set_state(Entry.choose_day)
+                await message.answer("Введите дату YYYY-MM-DD. /cancel — отмена.")
+            else:
+                await start_fix(message, state, parse_day(args(message)))
+        except ValueError as exc:
+            await message.answer(escape(str(exc)))
+
+    @router.message(Command("clear_overrides"))
+    async def clear_overrides(message: Message):
+        try:
+            if not args(message):
+                raise ValueError("Укажите дату: /clear_overrides YYYY-MM-DD")
+            day = parse_day(args(message))
+            db.clear_overrides(day)
+            await message.answer("Корректировки сняты.\n" + daily_report(db, day))
+        except ValueError as exc:
+            await message.answer(escape(str(exc)))
+
+    @router.callback_query(F.data.startswith("fix:"))
+    async def fix_callback(callback: CallbackQuery, state: FSMContext):
+        await callback.answer()
+        try:
+            await start_fix(callback.message, state, parse_day(callback.data.split(":", 1)[1]))
+        except ValueError as exc:
+            await callback.message.answer(escape(str(exc)))
+
+    def settings_text():
+        return (
+            f"<b>Настройки</b>\nЧасовой пояс: {escape(service.zone.key)}\n"
+            f"Ежедневный отчёт: {db.setting('report_time', settings.report_time)}\n"
+            f"Дубликаты: {db.setting('duplicate_mode', settings.duplicate_mode)}\n"
+            f"Начало истории: {db.setting('initial_date', str(settings.initial_date or 'вчера при первом запуске'))}\n"
+            "Меняются: report_time HH:MM, duplicate_mode update|skip.\n"
+            "Пример: /set report_time 12:00\n"
+            "Ключи API, адресат и часовой пояс задаются в .env с перезапуском сервиса. "
+            "Ключи в чате не показываются."
+        )
+
+    @router.message(Command("settings"))
+    @router.message(F.text == "⚙️ Настройки")
+    async def settings_menu(message: Message):
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Время отчёта", callback_data="setting:report_time")],
+                [InlineKeyboardButton(text="Режим дубликатов", callback_data="setting:duplicate_mode")],
+            ]
+        )
+        await message.answer(settings_text(), reply_markup=keyboard)
+
+    async def apply_setting(key, value):
+        if key == "report_time":
+            Settings.valid_time(value)
+        elif key == "duplicate_mode":
+            if value not in {"update", "skip"}:
+                raise ValueError("Режим: update или skip")
+        else:
+            raise ValueError("Разрешены report_time и duplicate_mode")
+        db.set_setting(key, value)
+        reschedule()
+
+    @router.message(Command("set"))
+    async def set_command(message: Message):
+        try:
+            key, value = args(message).split()
+            await apply_setting(key, value)
+            await message.answer("Настройка сохранена.\n" + settings_text())
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}. Формат: /set ключ значение")
+
+    @router.callback_query(F.data.startswith("setting:"))
+    async def setting_start(callback: CallbackQuery, state: FSMContext):
+        await callback.answer()
+        key = callback.data.split(":")[1]
+        await state.set_state(Entry.setting)
+        await state.set_data({"key": key})
+        await callback.message.answer(
+            f"Введите {key}: {'HH:MM' if key == 'report_time' else 'update или skip'}. /cancel — отмена."
+        )
+
+    @router.message(Command("export"))
+    @router.message(F.text == "📤 Экспорт")
+    async def export(message: Message):
+        await message.answer_document(BufferedInputFile(db.export(), filename="daily-analytics.csv"))
+
+    @router.message(Command("errors"))
+    @router.message(F.text == "⚠️ Ошибки")
+    async def errors(message: Message):
+        rows = db.errors()
+        text = "\n\n".join(
+            f"{escape(r['created_at'])} {escape(r['source'])} ({r['day'] or '—'})\n"
+            f"{escape(r['message'][:200])}"
+            for r in rows
+        )
+        await message.answer(text or "Ошибок пока нет.")
+
+    @router.message(Command("backfill"))
+    async def backfill(message: Message, state: FSMContext):
+        await state.clear()
+        try:
+            first, last = args(message).split()
+            start, end = parse_day(first), parse_day(last)
+            if not 0 <= (end - start).days < 31:
+                raise ValueError("Диапазон должен включать от 1 до 31 дня")
+            await message.answer(f"Собираю историю {start} — {end}. Это может занять несколько минут.")
+            day = start
+            while day <= end:
+                row = await service.collect(day)
+                if row["sync_status"] == "partial" or row["last_error"]:
+                    await message.answer(
+                        f"Загрузка остановлена на {day} из-за ошибки API. "
+                        "После исправления продолжите с этой даты."
+                    )
+                    return
+                day += timedelta(days=1)
+            await message.answer(period_report(db, start, end))
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}. Формат: /backfill YYYY-MM-DD YYYY-MM-DD")
+
+    # State handlers follow commands so /cancel and navigation never become amounts.
+    @router.message(Entry.expense, F.text)
+    async def expense_input(message: Message, state: FSMContext):
+        try:
+            parts = shlex.split(message.text)
+            if len(parts) < 3:
+                raise ValueError("Введите дату, сумму и категорию")
+            day = parse_day(parts[0])
+            expense_id = db.add_expense(day, parts[2], money(parts[1]), " ".join(parts[3:]))
+            await state.clear()
+            await message.answer(
+                f"Расход #{expense_id} сохранён.\n" + daily_report(db, day), reply_markup=MENU
+            )
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}. Попробуйте ещё раз или /cancel.")
+
+    @router.message(Entry.choose_day, F.text)
+    async def day_input(message: Message, state: FSMContext):
+        try:
+            await start_fix(message, state, parse_day(message.text.strip()))
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}. Нужна дата YYYY-MM-DD.")
+
+    @router.message(Entry.correction, F.text)
+    async def correction_input(message: Message, state: FSMContext):
+        data = await state.get_data()
+        key = FIELDS[data["index"]][0]
+        text = message.text.strip()
+        values = data["values"]
+        try:
+            if text != "-":
+                if key == "operation_count":
+                    if not text.isascii() or not text.isdigit() or int(text) > 1_000_000_000:
+                        raise ValueError("Нужно целое неотрицательное число")
+                    value = str(int(text))
+                else:
+                    value = str(money(text))
+                    if key != "revenue" and money(value) < 0:
+                        raise ValueError("Расходы не могут быть отрицательными")
+                values[key] = value
+            index = data["index"] + 1
+            if index < len(FIELDS):
+                await state.update_data(index=index, values=values)
+                await question(message, state)
+            else:
+                day = date.fromisoformat(data["day"])
+                if values:
+                    db.override(day, values)
+                await state.clear()
+                await message.answer("Ввод завершён.\n" + daily_report(db, day), reply_markup=MENU)
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}. Введите число, «-» или /cancel.")
+
+    @router.message(Entry.setting, F.text)
+    async def setting_input(message: Message, state: FSMContext):
+        try:
+            key = (await state.get_data())["key"]
+            await apply_setting(key, message.text.strip())
+            await state.clear()
+            await message.answer("Настройка сохранена.\n" + settings_text())
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}. Попробуйте ещё раз или /cancel.")
+
+    @router.message()
+    async def unknown(message: Message):
+        await message.answer("Выберите действие в меню или отправьте /help.", reply_markup=MENU)
+
+    @router.errors()
+    async def on_error(event):
+        logger.error(
+            "Telegram handler failed",
+            exc_info=(type(event.exception), event.exception, event.exception.__traceback__),
+        )
+        text = service.redact(f"{type(event.exception).__name__}: {event.exception}")
+        db.error("Telegram handler", text)
+        await service.notify(
+            "⚠️ Ошибка обработки команды. Подробности: /errors. "
+            "Если вы заполняли форму, начните её заново через /fix или /add_expense.",
+            admin=True,
+        )
+        return True
+
+    return router

@@ -1,0 +1,23 @@
+[Unit]
+Description=Playerok daily analytics Telegram bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=salesbot
+Group=salesbot
+WorkingDirectory=/opt/playerok-analytics
+ExecStart=/opt/playerok-analytics/.venv/bin/python -m salesbot.main
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=60
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/playerok-analytics/data /opt/playerok-analytics/logs
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,130 @@
+import asyncio
+import logging
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from salesbot.reports import daily_report
+
+logger = logging.getLogger(__name__)
+
+
+class AnalyticsService:
+    def __init__(self, settings, db, playerok, holdboost, send, redact=str):
+        self.settings, self.db = settings, db
+        self.playerok, self.holdboost = playerok, holdboost
+        self.send, self.redact = send, redact
+        self.lock = asyncio.Lock()
+        self.scheduled_lock = asyncio.Lock()
+
+    @property
+    def zone(self):
+        return ZoneInfo(self.db.setting("timezone", self.settings.timezone))
+
+    def today(self):
+        return datetime.now(self.zone).date()
+
+    async def retry(self, source, day, action):
+        last = None
+        for attempt in range(1, self.settings.retry_attempts + 1):
+            try:
+                return await action(), None
+            except Exception as exc:
+                last = self.redact(f"{type(exc).__name__}: {exc}")
+                logger.exception("source=%s day=%s attempt=%s", source, day, attempt)
+                self.db.error(source, f"Попытка {attempt}: {last}", day)
+                if attempt < self.settings.retry_attempts:
+                    await asyncio.sleep(self.settings.retry_delay * min(2 ** (attempt - 1), 8))
+        return None, last
+
+    async def collect(self, day, force=False, automatic=False):
+        async with self.lock:
+            current = self.db.get(day)
+            mode = self.db.setting("duplicate_mode", self.settings.duplicate_mode)
+            if current and mode == "skip" and not force and current["sync_status"] in {"ok", "manual"}:
+                return current
+            playerok, p_error = await self.retry(
+                "Playerok", day, lambda: self.playerok.collect(day, self.zone)
+            )
+            holdboost, h_error = await self.retry(
+                "HoldBoost", day, lambda: self.holdboost.collect(day, self.zone)
+            )
+            errors = {
+                source: error for source, error in (("Playerok", p_error), ("HoldBoost", h_error)) if error
+            }
+            row = self.db.save_sources(day, playerok, holdboost, errors)
+            if errors:
+                from html import escape
+
+                details = "\n".join(f"{source}: {escape(error[:600])}" for source, error in errors.items())
+                await self.notify(
+                    f"⚠️ Не удалось обновить {day} после {self.settings.retry_attempts} попыток.\n{details}\n\n"
+                    f"Введите данные вручную: /fix {day}\n"
+                    "Форма запросит расходы Playerok, выручку уже после комиссии, число операций, "
+                    "расходы HoldBoost и прочие расходы. Известные суммы можно оставить.",
+                    admin=True,
+                )
+            if automatic:
+                await self.deliver(day)
+            return row
+
+    async def notify(self, text, admin=False):
+        try:
+            await self.send(text, admin=admin)
+            return True
+        except Exception as exc:
+            logger.exception("Telegram notification failed")
+            self.db.error("Telegram", self.redact(f"{type(exc).__name__}: {exc}"))
+            return False
+
+    async def deliver(self, day):
+        row = self.db.get(day)
+        # Failure alerts are independent of the no-sales rule.
+        if row and not row["notified_at"] and row["sync_status"] in {"ok", "manual"}:
+            if row["revenue"] != 0 or row["operation_count"] != 0:
+                if await self.notify(daily_report(self.db, day)):
+                    self.db.mark_notified(day)
+
+    async def scheduled(self, now=None):
+        if self.scheduled_lock.locked():
+            return
+        async with self.scheduled_lock:
+            try:
+                now = now or datetime.now(self.zone)
+                now = now.astimezone(self.zone)
+                clock = self.db.setting("report_time", self.settings.report_time)
+                last_due = now.date() - timedelta(days=1 if now.strftime("%H:%M") >= clock else 2)
+                first = self.db.setting("initial_date")
+                if first is None:
+                    first = str(self.settings.initial_date or (now.date() - timedelta(days=1)))
+                    self.db.set_setting("initial_date", first)
+                day = date.fromisoformat(first)
+                collected = 0
+                # Completed rows are scanned cheaply; only missing dates incur API work.
+                while day <= last_due:
+                    row = self.db.get(day)
+                    if (
+                        row is None
+                        or row["sync_status"] == "partial"
+                        or row["last_error"]
+                        or not self.db.setting(f"finalized:{day}")
+                    ):
+                        # Don't repeat five failed API attempts every five minutes.
+                        attempt_key = f"auto_attempt:{day}"
+                        if self.db.setting(attempt_key) != str(now.date()):
+                            if collected >= self.settings.catchup_batch:
+                                break
+                            self.db.set_setting(attempt_key, str(now.date()))
+                            # Finalize an earlier intraday snapshot, even in skip mode.
+                            await self.collect(day, automatic=True, force=True)
+                            self.db.set_setting(f"finalized:{day}", True)
+                            collected += 1
+                    else:
+                        await self.deliver(day)
+                    day += timedelta(days=1)
+            except Exception as exc:
+                logger.exception("Scheduled collection failed")
+                message = self.redact(f"{type(exc).__name__}: {exc}")
+                self.db.error("Scheduler", message)
+                from html import escape
+
+                await self.notify(f"⚠️ Ошибка планировщика: {escape(message[:800])}", admin=True)

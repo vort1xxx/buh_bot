@@ -1,0 +1,106 @@
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
+
+import pytest
+from aiogram import Bot, Dispatcher
+from aiogram.client.session.base import BaseSession
+from aiogram.methods import AnswerCallbackQuery
+from aiogram.types import Chat, Message, MessageEntity, Update, User
+
+from salesbot.domain import HoldboostDay, PlayerokDay
+from salesbot.service import AnalyticsService
+from salesbot.telegram import build_router
+
+
+class LocalSession(BaseSession):
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    async def close(self):
+        pass
+
+    async def make_request(self, bot, method, timeout=None):
+        self.calls.append(method)
+        if isinstance(method, AnswerCallbackQuery):
+            return True
+        return Message(
+            message_id=len(self.calls),
+            date=datetime.now(UTC),
+            chat=Chat(id=method.chat_id, type="private"),
+            text=getattr(method, "text", None),
+        )
+
+    async def stream_content(self, *args, **kwargs):
+        yield b""
+
+
+@pytest.fixture
+def telegram(settings, db):
+    session = LocalSession()
+    bot = Bot(settings.telegram_bot_token.get_secret_value(), session=session)
+    dispatcher = Dispatcher()
+    p, h = AsyncMock(), AsyncMock()
+    p.collect.return_value, h.collect.return_value = PlayerokDay(), HoldboostDay()
+    service = AnalyticsService(settings, db, p, h, AsyncMock())
+    dispatcher.include_router(build_router(service, db, settings, lambda: None))
+
+    async def send(text, user_id=100, chat_type="private"):
+        command = text.split()[0]
+        entities = (
+            [MessageEntity(type="bot_command", offset=0, length=len(command))] if text.startswith("/") else []
+        )
+        message = Message(
+            message_id=len(session.calls) + 1,
+            date=datetime.now(UTC),
+            chat=Chat(id=user_id, type=chat_type),
+            from_user=User(id=user_id, is_bot=False, first_name="Test"),
+            text=text,
+            entities=entities,
+        )
+        await dispatcher.feed_update(bot, Update(update_id=len(session.calls) + 1, message=message))
+        return [getattr(call, "text", "") for call in session.calls]
+
+    return send, session
+
+
+async def test_unauthorized_user_and_group_commands_have_no_access(telegram):
+    send, session = telegram
+    await send("/settings", user_id=999)
+    await send("/settings", chat_type="group")
+    assert session.calls == []
+    await send("/settings")
+    assert len(session.calls) == 1
+
+
+async def test_manual_expense_flow_and_cancel(telegram, db):
+    send, session = telegram
+    await send("/add_expense")
+    await send('2026-12-05 25.50 "другая реклама" баннер')
+    assert db.get("2026-12-05")["extra_expense"] == 2550
+    assert db.expenses("2026-12-05")[0]["category"] == "другая реклама"
+    await send("/add_expense")
+    await send("/cancel")
+    await send("2026-12-05 100 реклама")
+    assert db.get("2026-12-05")["extra_expense"] == 2550
+
+
+async def test_recovery_wizard_stores_final_net_without_second_commission(telegram, db):
+    send, session = telegram
+    await send("/fix 2026-12-05")
+    for answer in ("10", "-100", "2", "20", "0"):
+        await send(answer)
+    row = db.get("2026-12-05")
+    assert row["revenue"] == -10000
+    assert row["net_profit"] == -13000
+    assert row["sync_status"] == "manual"
+
+
+async def test_settings_edit_and_invalid_input(telegram, db):
+    send, session = telegram
+    await send("/set report_time 15:30")
+    assert db.setting("report_time") == "15:30"
+    await send("/set report_time 99:99")
+    assert db.setting("report_time") == "15:30"
+    await send("/set duplicate_mode skip")
+    assert db.setting("duplicate_mode") == "skip"
