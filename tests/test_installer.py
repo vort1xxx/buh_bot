@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from dotenv import dotenv_values
 
-from deploy.configure import configure
+from deploy.configure import configure, proxy_url, verify_connections
+from salesbot.healthcheck import ConnectionCheckError
 
 ROOT = Path(__file__).resolve().parents[1]
 GIT_BASH = Path("C:/Program Files/Git/bin/bash.exe")
@@ -24,8 +25,12 @@ def test_new_install_prompts_and_quotes_secret_without_shell_evaluation(tmp_path
             "123456789:TEST_ONLY_TOKEN",
             "-5",
             "100",
+            "",
             "access=hello; refresh=it's-$value-$(printf bad)",
+            "",
             "holdboost-test",
+            "Mozilla/5.0 Test",
+            "-1001234567890",
         ]
     )
     configure(env, fresh=True, prompt=lambda *args: next(answers))
@@ -33,6 +38,8 @@ def test_new_install_prompts_and_quotes_secret_without_shell_evaluation(tmp_path
     assert result["ADMIN_ID"] == "100"
     assert result["PLAYEROK_COOKIES"] == "access=hello; refresh=it's-$value-$(printf bad)"
     assert result["HOLDBOOST_API_KEY"] == "holdboost-test"
+    assert result["PLAYEROK_USER_AGENT"] == "Mozilla/5.0 Test"
+    assert result["REPORT_CHAT_ID"] == "-1001234567890"
 
 
 def test_update_reuses_existing_settings_without_prompting(tmp_path, monkeypatch):
@@ -41,7 +48,7 @@ def test_update_reuses_existing_settings_without_prompting(tmp_path, monkeypatch
     env = tmp_path / ".env"
     env.write_text(
         "TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\n"
-        "PLAYEROK_TOKEN=keep-existing-token\nREPORT_TIME=15:30\n",
+        "PLAYEROK_TOKEN=keep-existing-token\nHOLDBOOST_API_KEY=existing-key\nREPORT_TIME=15:30\n",
         encoding="utf-8",
     )
     before = env.read_bytes()
@@ -57,11 +64,104 @@ def test_paths_outside_systemd_writable_directories_rejected(tmp_path, monkeypat
     monkeypatch.delenv("DATABASE_PATH", raising=False)
     env = tmp_path / ".env"
     env.write_text(
-        "TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\nDATABASE_PATH=../outside.db\n",
+        "TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\n"
+        "PLAYEROK_TOKEN=test\nHOLDBOOST_API_KEY=test\nDATABASE_PATH=../outside.db\n",
         encoding="utf-8",
     )
     with pytest.raises(RuntimeError, match="data"):
         configure(env)
+
+
+def test_token_and_protective_cookies_are_combined_on_first_install(tmp_path):
+    env = tmp_path / ".env"
+    shutil.copyfile(ROOT / ".env.example", env)
+    answers = iter(
+        ["123456789:TEST_ONLY_TOKEN", "100", "playerok-token", "__ddg5_=guard-value", "holdboost-key", "", ""]
+    )
+    configure(env, fresh=True, prompt=lambda *args: next(answers))
+    values = dotenv_values(env)
+    assert values["PLAYEROK_TOKEN"] == "playerok-token"
+    assert values["PLAYEROK_COOKIES"] == "token=playerok-token; __ddg5_=guard-value"
+
+
+def test_missing_credentials_are_requested_when_resuming_install(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\n", encoding="utf-8")
+    answers = iter(["", "__ddg5_=not-an-auth-cookie", "", "Cookie: token=real-session; optional=", "key"])
+    configure(env, prompt=lambda *args: next(answers))
+    assert dotenv_values(env)["PLAYEROK_COOKIES"] == "token=real-session; optional="
+    assert dotenv_values(env)["HOLDBOOST_API_KEY"] == "key"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["socks5://host:1080", "http://host", "http://host:bad", "http://host:0", "http://host:8080/path"],
+)
+def test_bad_proxy_is_rejected_without_echoing_credentials(value):
+    with pytest.raises(ValueError):
+        proxy_url(value)
+
+
+def test_connection_probe_requests_proxy_and_persists_rotated_cookies(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\n", encoding="utf-8")
+    calls = []
+
+    async def check(settings):
+        proxy = settings.playerok_proxy.get_secret_value()
+        calls.append(proxy)
+        if not proxy:
+            raise ConnectionCheckError("Защита Playerok", can_try_proxy=True)
+        return {"PLAYEROK_COOKIES": "access=new-access; refresh=new-refresh"}
+
+    answers = iter(["socks5://host:1080", "user:password@192.0.2.10:8080"])
+    verify_connections(env, prompt=lambda *args: next(answers), checks=(("Playerok", check),))
+    assert calls == ["", "http://user:password@192.0.2.10:8080"]
+    assert dotenv_values(env)["PLAYEROK_PROXY"] == calls[-1]
+    assert dotenv_values(env)["PLAYEROK_COOKIES"] == "access=new-access; refresh=new-refresh"
+    output = capsys.readouterr()
+    assert "password" not in output.out
+    assert "new-refresh" not in output.out + output.err
+
+
+def test_connection_success_does_not_request_proxy(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\n", encoding="utf-8")
+
+    async def check(settings):
+        return None
+
+    def no_prompt(*args):
+        pytest.fail("Proxy is not required")
+
+    verify_connections(
+        env, prompt=no_prompt, checks=(("Telegram", check), ("Playerok", check), ("HoldBoost", check))
+    )
+
+
+def test_authorization_error_does_not_request_proxy(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\n", encoding="utf-8")
+
+    async def check(settings):
+        raise ConnectionCheckError("Неверный токен")
+
+    def no_prompt(*args):
+        pytest.fail("An invalid token should not trigger a proxy prompt")
+
+    with pytest.raises(RuntimeError, match="не пройдена"):
+        verify_connections(env, prompt=no_prompt, checks=(("Playerok", check),))
+
+
+def test_proxy_prompt_can_be_cancelled_without_successful_install(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\n", encoding="utf-8")
+
+    async def check(settings):
+        raise ConnectionCheckError("Сеть недоступна", can_try_proxy=True)
+
+    with pytest.raises(RuntimeError, match="сервис не запускается"):
+        verify_connections(env, prompt=lambda *args: "", checks=(("Playerok", check),))
 
 
 def bash(script, *args):
@@ -145,6 +245,7 @@ def test_installer_mocked_update_keeps_data_and_creates_service_and_cli(tmp_path
         install_system_dependencies() { :; }
         prepare_user() { :; }
         chown() { :; }
+        sleep() { :; }
         install() {
             local directories=0
             local filtered=()

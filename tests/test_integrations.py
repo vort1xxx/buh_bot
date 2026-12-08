@@ -123,3 +123,22 @@ async def test_playerok_repeated_cursor_fails_instead_of_partial_totals(settings
     client.account = account
     with pytest.raises(ValueError, match="пагинация"):
         await client.collect(DAY, ZONE)
+
+
+async def test_playerok_startup_probe_reads_one_transaction_and_uses_selected_proxy(settings):
+    settings.playerok_proxy = type(settings.playerok_proxy)("http://user:pass@192.0.2.10:8080")
+
+    class Account:
+        def __init__(self, **kwargs):
+            assert kwargs["proxy"] == "http://user:pass@192.0.2.10:8080"
+            self.cookies = {"access": "new", "refresh": "updated"}
+
+        def get(self):
+            return self
+
+        def get_transactions(self, **kwargs):
+            assert kwargs == {"count": 1}
+            return NS(transactions=[])
+
+    result = await PlayerokClient(settings, Account).check_connection()
+    assert result == {"access": "new", "refresh": "updated"}

@@ -177,6 +177,8 @@ create_service() {
     systemctl daemon-reload
     systemctl enable "$SERVICE_NAME"
     systemctl restart "$SERVICE_NAME"
+    # Catch a process that immediately exits instead of reporting a successful install.
+    sleep 2
     systemctl is-active --quiet "$SERVICE_NAME" || die "Сервис не запущен. Подробности: buh log"
     STOPPED_SERVICE=0
 }

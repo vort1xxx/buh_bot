@@ -10,7 +10,7 @@ class PlayerokClient:
         self.lock = asyncio.Lock()
         self.account = None
 
-    def _collect(self, day, zone):
+    def _connect(self):
         if self.account is None:
             if self.account_factory is None:
                 from playerokapi.account import Account
@@ -27,6 +27,10 @@ class PlayerokClient:
                 proxy=self.settings.playerok_proxy.get_secret_value() or None,
                 requests_timeout=self.settings.request_timeout,
             ).get()
+        return self.account
+
+    def _collect(self, day, zone):
+        self._connect()
         # Full current history is intentional: later SELL records for a frozen deal
         # must retain the original day's anchor without a persistent order ledger.
         transactions = []
@@ -61,3 +65,14 @@ class PlayerokClient:
     async def collect(self, day, zone):
         async with self.lock:
             return await asyncio.to_thread(self._collect, day, zone)
+
+    async def check_connection(self):
+        async with self.lock:
+
+            def probe():
+                return self._connect().get_transactions(count=1)
+
+            page = await asyncio.to_thread(probe)
+            if not hasattr(page, "transactions"):
+                raise ValueError("Playerok вернул неожиданный формат операций")
+            return dict(self.account.cookies) if getattr(self.account, "cookies", None) else None

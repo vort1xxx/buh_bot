@@ -1,15 +1,18 @@
 """Interactive installer configuration; never interpret .env as shell code."""
 
 import argparse
+import asyncio
 import getpass
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiogram.utils.token import TokenValidationError, validate_token
 from dotenv import dotenv_values, set_key
 from pydantic import ValidationError
 
 from salesbot.config import Settings
+from salesbot.healthcheck import ConnectionCheckError, check_holdboost, check_playerok, check_telegram
 
 
 def valid_token(value):
@@ -24,6 +27,50 @@ def valid_token(value):
 
 def valid_admin(value):
     return bool(value and value.isascii() and value.isdigit() and int(value) > 0)
+
+
+def cookie_header(value):
+    value = value.strip()
+    if value.lower().startswith("cookie:"):
+        value = value.split(":", 1)[1].strip()
+    if value:
+        for part in value.split(";"):
+            if not part.strip():
+                continue
+            key, separator, item = part.strip().partition("=")
+            if not separator or not key:
+                raise ValueError("Нужен заголовок Cookie в формате имя=значение; имя=значение.")
+    return value
+
+
+def has_auth_cookies(value):
+    return any(
+        part.strip().partition("=")[0] in {"token", "access", "refresh"} and part.strip().partition("=")[2]
+        for part in value.split(";")
+    )
+
+
+def proxy_url(value):
+    value = value.strip()
+    if not value:
+        return ""
+    if "://" not in value:
+        value = "http://" + value
+    try:
+        parsed = urlsplit(value)
+        valid = (
+            parsed.scheme == "http"
+            and parsed.hostname
+            and parsed.port
+            and parsed.path in {"", "/"}
+            and not parsed.query
+            and not parsed.fragment
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("Формат HTTP-прокси: http://login:password@IP:PORT или http://IP:PORT.")
+    return value
 
 
 def terminal_prompt(label, secret=False):
@@ -47,7 +94,8 @@ def terminal_prompt(label, secret=False):
 def configure(path: Path, fresh=False, prompt=terminal_prompt):
     values = dotenv_values(path)
     # A just-created example has a syntactically valid but fake admin id.
-    admin = "" if fresh else values.get("ADMIN_ID", "")
+    template = fresh or "replace_with" in (values.get("TELEGRAM_BOT_TOKEN") or "")
+    admin = "" if template else values.get("ADMIN_ID", "")
     token = values.get("TELEGRAM_BOT_TOKEN", "")
     changes = {}
     while not valid_token(token):
@@ -62,16 +110,61 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
             print("ADMIN_ID должен быть положительным целым числом.", file=sys.stderr)
         else:
             changes["ADMIN_ID"] = admin
+    playerok_token = values.get("PLAYEROK_TOKEN") or ""
+    cookies = values.get("PLAYEROK_COOKIES") or ""
+    credentials_missing = not playerok_token and not has_auth_cookies(cookies)
+    while True:
+        if not playerok_token and not has_auth_cookies(cookies):
+            playerok_token = prompt(
+                "Токен сессии Playerok (ввод скрыт; Enter, если ниже введёте полный Cookie): ", True
+            )
+            if playerok_token:
+                changes["PLAYEROK_TOKEN"] = playerok_token
+        # Always offer browser cookies during initial setup, even with a token.
+        if not cookies and (template or credentials_missing):
+            cookies = prompt(
+                "Полный Cookie Playerok: token/access/refresh и защитные cookies "
+                "(ввод скрыт; Enter — только если уже задан токен): ",
+                True,
+            )
+        try:
+            cookies = cookie_header(cookies)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            cookies = ""
+            # A bad pasted header must be entered again, even on a resumed installation.
+            template = True
+            continue
+        if playerok_token or has_auth_cookies(cookies):
+            break
+        print(
+            "Нужен токен Playerok либо Cookie с token, access или refresh. Пустой ввод не подходит.",
+            file=sys.stderr,
+        )
+        cookies = ""
+    if cookies:
+        # Account(cookies=...) ignores a separately supplied token when the header is nonempty.
+        if playerok_token and not has_auth_cookies(cookies):
+            cookies = f"token={playerok_token}; {cookies}"
+        if cookies != values.get("PLAYEROK_COOKIES"):
+            changes["PLAYEROK_COOKIES"] = cookies
+    key = values.get("HOLDBOOST_API_KEY") or ""
+    while not key:
+        key = prompt("API-ключ HoldBoost с правом чтения (ввод скрыт, обязательно): ", True)
+        if key:
+            changes["HOLDBOOST_API_KEY"] = key
+        else:
+            print("Введите API-ключ HoldBoost.", file=sys.stderr)
     if fresh:
-        for key, label in (
-            ("PLAYEROK_COOKIES", "Cookie Playerok (ввод скрыт, Enter — ручной ввод статистики): "),
-            ("HOLDBOOST_API_KEY", "API-ключ HoldBoost (ввод скрыт, Enter — ручной ввод статистики): "),
+        for name, label in (
+            ("PLAYEROK_USER_AGENT", "User-Agent браузера Playerok (Enter — стандартный): "),
+            ("REPORT_CHAT_ID", "ID чата для отчётов (Enter — отправлять администратору): "),
         ):
-            if values.get(key) or (key == "PLAYEROK_COOKIES" and values.get("PLAYEROK_TOKEN")):
+            if values.get(name):
                 continue
-            value = prompt(label, True)
+            value = prompt(label, False)
             if value:
-                changes[key] = value
+                changes[name] = value
     for key, value in changes.items():
         set_key(path, key, value, quote_mode="always")
     settings = Settings(_env_file=path)
@@ -82,7 +175,55 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
         root = base / folder
         if not resolved.is_relative_to(root):
             raise RuntimeError(f"Путь для {folder} должен находиться внутри {root}; проверьте .env.")
-    print("Настройки проверены; секреты сохранены в .env.")
+    print("Настройки проверены; секреты сохранены в .env.", flush=True)
+    return settings
+
+
+def verify_connections(path: Path, prompt=terminal_prompt, checks=None):
+    checks = checks or (
+        ("Telegram", check_telegram),
+        ("Playerok", check_playerok),
+        ("HoldBoost", check_holdboost),
+    )
+    for source, check in checks:
+        while True:
+            settings = Settings(_env_file=path)
+            print(f"[buh] Проверяю подключение: {source}…", flush=True)
+            try:
+                updates = asyncio.run(check(settings)) or {}
+            except ConnectionCheckError as exc:
+                print(f"[buh] {source}: {exc}", file=sys.stderr, flush=True)
+                if not exc.can_try_proxy:
+                    raise RuntimeError(
+                        f"Проверка {source} не пройдена. Исправьте .env и повторите установку."
+                    ) from None
+                print(
+                    "Прокси может помочь при сетевой блокировке; также проверьте актуальность cookies.",
+                    flush=True,
+                )
+                while True:
+                    raw = prompt(
+                        "HTTP-прокси для Playerok (ввод скрыт): http://login:password@IP:PORT; "
+                        "«-» — попробовать без прокси; Enter — прервать установку: ",
+                        True,
+                    )
+                    if not raw:
+                        raise RuntimeError(
+                            "Проверка Playerok не завершена. Настройки сохранены; сервис не запускается."
+                        )
+                    try:
+                        proxy = "" if raw == "-" else proxy_url(raw)
+                    except ValueError as error:
+                        print(str(error), file=sys.stderr)
+                        continue
+                    set_key(path, "PLAYEROK_PROXY", proxy, quote_mode="always")
+                    break
+            else:
+                # Playerok may refresh/rotate session cookies during the probe.
+                if updates.get("PLAYEROK_COOKIES"):
+                    set_key(path, "PLAYEROK_COOKIES", updates["PLAYEROK_COOKIES"], quote_mode="always")
+                print(f"[buh] {source}: подключение успешно.", flush=True)
+                break
 
 
 def main():
@@ -92,6 +233,7 @@ def main():
     args = parser.parse_args()
     try:
         configure(args.env_file, fresh=args.new)
+        verify_connections(args.env_file)
     except ValidationError as exc:
         fields = ", ".join(".".join(map(str, item["loc"])) for item in exc.errors(include_input=False))
         print(f"Ошибка настроек .env в полях: {fields}", file=sys.stderr)
