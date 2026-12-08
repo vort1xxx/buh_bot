@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
 from aiogram.methods import GetMe
 
 from salesbot.healthcheck import (
@@ -13,6 +13,7 @@ from salesbot.healthcheck import (
     check_telegram,
     playerok_error,
 )
+from salesbot.telegram_transport import create_bot
 
 
 @pytest.mark.parametrize(
@@ -57,10 +58,72 @@ async def test_telegram_probe_reports_invalid_token_and_closes_session(settings,
         get_me=AsyncMock(side_effect=TelegramUnauthorizedError(method=GetMe(), message="Unauthorized")),
         session=NS(close=AsyncMock()),
     )
-    monkeypatch.setattr("salesbot.healthcheck.Bot", lambda token: bot)
+    monkeypatch.setattr("salesbot.healthcheck.create_bot", lambda config: bot)
     with pytest.raises(ConnectionCheckError, match="токен Telegram"):
         await check_telegram(settings)
     bot.session.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "message,proxy_allowed,expected",
+    [
+        ("Request timeout error", True, "TelegramNetworkError"),
+        ("Cannot resolve host api.telegram.org", True, "Cannot resolve host"),
+        ("SSLCertVerificationError: CERTIFICATE_VERIFY_FAILED", False, "ca-certificates"),
+    ],
+)
+async def test_telegram_network_failure_shows_reason_and_decides_whether_to_offer_proxy(
+    settings, monkeypatch, message, proxy_allowed, expected
+):
+    bot = NS(
+        get_me=AsyncMock(side_effect=TelegramNetworkError(method=GetMe(), message=message)),
+        session=NS(close=AsyncMock()),
+    )
+    monkeypatch.setattr("salesbot.healthcheck.create_bot", lambda config: bot)
+    with pytest.raises(ConnectionCheckError) as caught:
+        await check_telegram(settings)
+    assert expected in str(caught.value)
+    assert caught.value.can_try_proxy is proxy_allowed
+    bot.session.close.assert_awaited_once()
+
+
+async def test_telegram_unexpected_error_is_not_hidden_or_misclassified_as_network_failure(
+    settings, monkeypatch
+):
+    bot = NS(get_me=AsyncMock(side_effect=TypeError("Unexpected parameter")), session=NS(close=AsyncMock()))
+    monkeypatch.setattr("salesbot.healthcheck.create_bot", lambda config: bot)
+    with pytest.raises(ConnectionCheckError, match="TypeError: Unexpected parameter") as caught:
+        await check_telegram(settings)
+    assert caught.value.can_try_proxy is False
+
+
+async def test_telegram_diagnostic_redacts_token_and_proxy_credentials(settings, monkeypatch):
+    message = (
+        f"Cannot request https://api.telegram.org/bot{settings.telegram_bot_token.get_secret_value()}/getMe "
+        "via http://private-user:private-password@192.0.2.10:8080"
+    )
+    bot = NS(
+        get_me=AsyncMock(side_effect=TelegramNetworkError(method=GetMe(), message=message)),
+        session=NS(close=AsyncMock()),
+    )
+    monkeypatch.setattr("salesbot.healthcheck.create_bot", lambda config: bot)
+    with pytest.raises(ConnectionCheckError) as caught:
+        await check_telegram(settings)
+    detail = str(caught.value)
+    assert "TEST_ONLY_TOKEN" not in detail
+    assert "private-password" not in detail
+    assert "private-user" not in detail
+
+
+async def test_telegram_proxy_is_configured_in_shared_runtime_transport(settings):
+    from pydantic import SecretStr
+
+    settings.telegram_proxy = SecretStr("http://user:password@192.0.2.10:8080")
+    bot = create_bot(settings)
+    try:
+        assert bot.session.proxy == settings.telegram_proxy.get_secret_value()
+    finally:
+        await bot.session.close()
 
 
 @pytest.mark.parametrize(

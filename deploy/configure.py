@@ -245,26 +245,30 @@ def verify_connections(path: Path, prompt=terminal_prompt, checks=None):
                     raise RuntimeError(
                         f"Проверка {source} не пройдена. Исправьте .env и повторите установку."
                     ) from None
+                proxy_field = {"Telegram": "TELEGRAM_PROXY", "Playerok": "PLAYEROK_PROXY"}.get(source)
+                if not proxy_field:
+                    raise RuntimeError(f"Для {source} не настроен ввод прокси.") from None
                 print(
-                    "Прокси может помочь при сетевой блокировке; также проверьте актуальность cookies.",
+                    "Прокси может помочь при сетевой блокировке."
+                    + (" Также проверьте актуальность cookies." if source == "Playerok" else ""),
                     flush=True,
                 )
                 while True:
                     raw = prompt(
-                        "HTTP-прокси для Playerok (ввод скрыт): http://login:password@IP:PORT; "
+                        f"HTTP-прокси для {source} (ввод скрыт): http://login:password@IP:PORT; "
                         "«-» — попробовать без прокси; Enter — прервать установку: ",
                         True,
                     )
                     if not raw:
                         raise RuntimeError(
-                            "Проверка Playerok не завершена. Настройки сохранены; сервис не запускается."
+                            f"Проверка {source} не завершена. Настройки сохранены; сервис не запускается."
                         )
                     try:
                         proxy = "" if raw == "-" else proxy_url(raw)
                     except ValueError as error:
                         print(str(error), file=sys.stderr)
                         continue
-                    set_key(path, "PLAYEROK_PROXY", proxy, quote_mode="always")
+                    set_key(path, proxy_field, proxy, quote_mode="always")
                     break
             else:
                 # Playerok may refresh/rotate session cookies during the probe.

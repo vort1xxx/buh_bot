@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-from aiogram import Bot, Dispatcher
+from aiogram import Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
@@ -19,6 +19,7 @@ from salesbot.integrations.playerok import PlayerokClient
 from salesbot.logging_setup import configure_logging
 from salesbot.service import AnalyticsService
 from salesbot.telegram import build_router
+from salesbot.telegram_transport import create_bot
 
 
 def process_lock(db_path):
@@ -62,7 +63,7 @@ async def main():
         db.close()
         lock.close()
         return
-    bot = Bot(settings.telegram_bot_token.get_secret_value(), default=DefaultBotProperties(parse_mode="HTML"))
+    bot = create_bot(settings, default=DefaultBotProperties(parse_mode="HTML"))
     holdboost = HoldboostClient(settings)
     scheduler = AsyncIOScheduler(timezone=settings.timezone)
     dispatcher = Dispatcher(storage=MemoryStorage())

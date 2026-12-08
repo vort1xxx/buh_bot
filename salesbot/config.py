@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, SecretStr, field_validator
@@ -11,6 +12,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     telegram_bot_token: SecretStr
+    telegram_proxy: SecretStr = SecretStr("")
     admin_id: int = Field(gt=0)
     report_chat_id: int | None = None
     playerok_token: SecretStr = SecretStr("")
@@ -31,6 +33,30 @@ class Settings(BaseSettings):
     max_pages: int = Field(default=10000, ge=1)
     initial_date: date | None = None
     catchup_batch: int = Field(default=7, ge=1, le=31)
+
+    @field_validator("telegram_proxy")
+    @classmethod
+    def valid_telegram_proxy(cls, value):
+        raw = value.get_secret_value().strip()
+        if not raw:
+            return SecretStr("")
+        if "://" not in raw:
+            raw = "http://" + raw
+        try:
+            parsed = urlsplit(raw)
+            valid = (
+                parsed.scheme == "http"
+                and parsed.hostname
+                and parsed.port
+                and parsed.path in {"", "/"}
+                and not parsed.query
+                and not parsed.fragment
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("TELEGRAM_PROXY: нужен http://login:password@IP:PORT или http://IP:PORT")
+        return SecretStr(raw)
 
     @field_validator("report_chat_id", "initial_date", mode="before")
     @classmethod

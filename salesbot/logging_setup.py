@@ -42,6 +42,7 @@ def configure_logging(settings):
         getattr(settings, name).get_secret_value()
         for name in (
             "telegram_bot_token",
+            "telegram_proxy",
             "playerok_token",
             "playerok_cookies",
             "playerok_proxy",

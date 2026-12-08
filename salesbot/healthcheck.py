@@ -1,10 +1,19 @@
 """Read-only installation checks. Errors shown to the terminal contain no API payloads."""
 
+import re
+
 import httpx
-from aiogram import Bot
-from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.exceptions import (
+    TelegramNetworkError,
+    TelegramNotFound,
+    TelegramRetryAfter,
+    TelegramUnauthorizedError,
+)
+from pydantic import SecretStr
 
 from salesbot.integrations.playerok import PlayerokClient
+from salesbot.logging_setup import Redactor
+from salesbot.telegram_transport import create_bot
 
 
 class ConnectionCheckError(RuntimeError):
@@ -13,16 +22,53 @@ class ConnectionCheckError(RuntimeError):
         self.can_try_proxy = can_try_proxy
 
 
+def safe_error(settings, exc):
+    secrets = [value.get_secret_value() for value in vars(settings).values() if isinstance(value, SecretStr)]
+    cause = exc.__cause__ or exc.__context__
+    detail = f"{type(exc).__name__}: {exc}"
+    if cause is not None and cause is not exc:
+        detail += f"; {type(cause).__name__}: {cause}"
+    detail = Redactor(secrets)(detail)
+    detail = re.sub(r"(https?://)[^/\s@]+@", r"\1[REDACTED]@", detail)
+    return detail.replace("\n", " ")[:700]
+
+
 async def check_telegram(settings):
-    bot = Bot(settings.telegram_bot_token.get_secret_value())
+    bot = None
     try:
+        bot = create_bot(settings)
         await bot.get_me(request_timeout=min(settings.request_timeout, 15))
     except TelegramUnauthorizedError:
         raise ConnectionCheckError("Неверный или отозванный токен Telegram-бота.") from None
-    except Exception:
-        raise ConnectionCheckError("Не удалось обратиться к Telegram. Проверьте сеть и токен бота.") from None
+    except TelegramNotFound:
+        raise ConnectionCheckError("Telegram вернул 404. Проверьте токен от BotFather.") from None
+    except TelegramRetryAfter as exc:
+        raise ConnectionCheckError(
+            f"Telegram ограничил запросы. Повторите через {exc.retry_after} секунд."
+        ) from None
+    except (TelegramNetworkError, TimeoutError, ConnectionError) as exc:
+        detail = safe_error(settings, exc)
+        certificate_error = any(
+            marker in detail.lower()
+            for marker in (
+                "certificate_verify_failed",
+                "certificate verify failed",
+                "sslcertverificationerror",
+            )
+        )
+        if certificate_error:
+            raise ConnectionCheckError(
+                "Ошибка проверки сертификата Telegram. Проверьте дату на VPS и ca-certificates. "
+                f"Причина: {detail}"
+            ) from None
+        raise ConnectionCheckError(
+            f"Нет соединения с Telegram. Причина: {detail}", can_try_proxy=True
+        ) from None
+    except Exception as exc:
+        raise ConnectionCheckError(f"Ошибка клиента Telegram. Причина: {safe_error(settings, exc)}") from None
     finally:
-        await bot.session.close()
+        if bot is not None:
+            await bot.session.close()
 
 
 def playerok_error(exc):

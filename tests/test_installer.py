@@ -275,6 +275,31 @@ def test_proxy_prompt_can_be_cancelled_without_successful_install(tmp_path):
         verify_connections(env, prompt=lambda *args: "", checks=(("Playerok", check),))
 
 
+def test_telegram_proxy_recovery_uses_its_own_setting(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        "TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\nPLAYEROK_PROXY=http://192.0.2.1:8080\n",
+        encoding="utf-8",
+    )
+    calls = []
+
+    async def check(settings):
+        proxy = settings.telegram_proxy.get_secret_value()
+        calls.append(proxy)
+        if not proxy:
+            raise ConnectionCheckError("Telegram: timeout", can_try_proxy=True)
+
+    def prompt(label, secret):
+        assert "для Telegram" in label
+        return "http://192.0.2.2:8080"
+
+    verify_connections(env, prompt=prompt, checks=(("Telegram", check),))
+    values = dotenv_values(env)
+    assert calls == ["", "http://192.0.2.2:8080"]
+    assert values["TELEGRAM_PROXY"] == "http://192.0.2.2:8080"
+    assert values["PLAYEROK_PROXY"] == "http://192.0.2.1:8080"
+
+
 def bash(script, *args):
     return subprocess.run(
         [BASH, "-c", script, "installer-test", *map(str, args)],
