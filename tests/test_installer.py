@@ -10,6 +10,7 @@ from dotenv import dotenv_values
 
 from deploy.configure import (
     configure,
+    cookie_header,
     normalize_token,
     proxy_url,
     terminal_prompt,
@@ -101,7 +102,6 @@ def test_new_install_prompts_and_quotes_secret_without_shell_evaluation(tmp_path
             "123456789:TEST_ONLY_TOKEN",
             "-5",
             "100",
-            "",
             "access=hello; refresh=it's-$value-$(printf bad)",
             "",
             "holdboost-test",
@@ -152,7 +152,7 @@ def test_token_and_protective_cookies_are_combined_on_first_install(tmp_path):
     env = tmp_path / ".env"
     shutil.copyfile(ROOT / ".env.example", env)
     answers = iter(
-        ["123456789:TEST_ONLY_TOKEN", "100", "playerok-token", "__ddg5_=guard-value", "holdboost-key", "", ""]
+        ["123456789:TEST_ONLY_TOKEN", "100", "__ddg5_=guard-value", "playerok-token", "holdboost-key", "", ""]
     )
     configure(env, fresh=True, prompt=lambda *args: next(answers))
     values = dotenv_values(env)
@@ -163,10 +163,45 @@ def test_token_and_protective_cookies_are_combined_on_first_install(tmp_path):
 def test_missing_credentials_are_requested_when_resuming_install(tmp_path):
     env = tmp_path / ".env"
     env.write_text("TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\n", encoding="utf-8")
-    answers = iter(["", "__ddg5_=not-an-auth-cookie", "", "Cookie: token=real-session; optional=", "key"])
+    answers = iter(["__ddg5_=not-an-auth-cookie", "", "Cookie: token=real-session; optional=", "key"])
     configure(env, prompt=lambda *args: next(answers))
     assert dotenv_values(env)["PLAYEROK_COOKIES"] == "token=real-session; optional="
     assert dotenv_values(env)["HOLDBOOST_API_KEY"] == "key"
+
+
+@pytest.mark.parametrize("wrapper", ["{}", "Cookie: {}", '"{}"', "\x1b[200~{}\x1b[201~"])
+def test_cookie_editor_header_string_preserves_complete_cookie_values(wrapper):
+    header = "token=opaque==; access=abc.def; refresh=xyz%2F123; __ddg5_=guard; optional="
+    assert cookie_header(wrapper.format(header)) == header
+
+
+@pytest.mark.parametrize(
+    "value", ['[{"name":"token","value":"value"}]', "# Netscape HTTP Cookie File", "token=abc\nrefresh=xyz"]
+)
+def test_wrong_cookie_export_format_explains_header_string_import(value):
+    with pytest.raises(ValueError, match="Export → HeaderString"):
+        cookie_header(value)
+
+
+def test_cookie_editor_import_does_not_ask_for_separate_playerok_token(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        "TELEGRAM_BOT_TOKEN='123456789:TEST_ONLY_TOKEN'\nADMIN_ID=100\nHOLDBOOST_API_KEY=key\n",
+        encoding="utf-8",
+    )
+    labels = []
+    header = "__ddg5_=guard; access=access-value; refresh=refresh-value"
+
+    def prompt(label, secret):
+        labels.append(label)
+        assert secret is True
+        return header
+
+    configure(env, prompt=prompt)
+    assert len(labels) == 1
+    assert "Cookie-Editor → Export → HeaderString" in labels[0]
+    assert dotenv_values(env)["PLAYEROK_COOKIES"] == header
+    assert not dotenv_values(env).get("PLAYEROK_TOKEN")
 
 
 @pytest.mark.parametrize(

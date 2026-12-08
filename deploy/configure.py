@@ -58,16 +58,22 @@ def valid_admin(value):
 
 
 def cookie_header(value):
-    value = value.strip()
+    value = value.strip().removeprefix("\ufeff")
+    value = value.removeprefix("\x1b[200~").removesuffix("\x1b[201~").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        value = value[1:-1].strip()
     if value.lower().startswith("cookie:"):
         value = value.split(":", 1)[1].strip()
+    error = "В Cookie-Editor выберите Export → HeaderString и вставьте строку имя=значение; имя=значение."
+    if value.startswith(("[", "{", "#")) or any(char in value for char in "\r\n\t"):
+        raise ValueError(error)
     if value:
         for part in value.split(";"):
             if not part.strip():
                 continue
             key, separator, item = part.strip().partition("=")
             if not separator or not key:
-                raise ValueError("Нужен заголовок Cookie в формате имя=значение; имя=значение.")
+                raise ValueError(error)
     return value
 
 
@@ -154,17 +160,11 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
     cookies = values.get("PLAYEROK_COOKIES") or ""
     credentials_missing = not playerok_token and not has_auth_cookies(cookies)
     while True:
-        if not playerok_token and not has_auth_cookies(cookies):
-            playerok_token = prompt(
-                "Токен сессии Playerok (ввод скрыт; Enter, если ниже введёте полный Cookie): ", True
-            )
-            if playerok_token:
-                changes["PLAYEROK_TOKEN"] = playerok_token
         # Always offer browser cookies during initial setup, even with a token.
         if not cookies and (template or credentials_missing):
             cookies = prompt(
-                "Полный Cookie Playerok: token/access/refresh и защитные cookies "
-                "(ввод скрыт; Enter — только если уже задан токен): ",
+                "Откройте Playerok → Cookie-Editor → Export → HeaderString.\n"
+                "Вставьте HeaderString целиком (ввод скрыт; Enter — использовать отдельный токен): ",
                 True,
             )
         try:
@@ -175,10 +175,18 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
             # A bad pasted header must be entered again, even on a resumed installation.
             template = True
             continue
-        if playerok_token or has_auth_cookies(cookies):
+        if has_auth_cookies(cookies):
+            break
+        if not playerok_token:
+            playerok_token = prompt(
+                "Токен сессии Playerok (альтернатива HeaderString; Enter — повторить импорт cookies): ", True
+            )
+            if playerok_token:
+                changes["PLAYEROK_TOKEN"] = playerok_token
+        if playerok_token:
             break
         print(
-            "Нужен токен Playerok либо Cookie с token, access или refresh. Пустой ввод не подходит.",
+            "HeaderString должен содержать cookie token, access или refresh, либо укажите отдельный токен.",
             file=sys.stderr,
         )
         cookies = ""
