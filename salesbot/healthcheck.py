@@ -11,6 +11,7 @@ from aiogram.exceptions import (
 )
 from pydantic import SecretStr
 
+from salesbot.integrations.holdboost import HoldboostClient, HoldboostResponseError
 from salesbot.integrations.playerok import PlayerokClient
 from salesbot.logging_setup import Redactor
 from salesbot.playerok_assets import PlayerokAssetsError
@@ -127,17 +128,11 @@ async def check_playerok(settings):
 
 
 async def check_holdboost(settings):
+    client = HoldboostClient(
+        settings.model_copy(update={"request_timeout": min(settings.request_timeout, 15)})
+    )
     try:
-        async with httpx.AsyncClient(
-            timeout=min(settings.request_timeout, 15), proxy=settings.proxy_for("HoldBoost"), trust_env=False
-        ) as client:
-            response = await client.get(
-                settings.holdboost_base_url + "/v1/external/profile",
-                headers={"X-API-Key": settings.holdboost_api_key.get_secret_value()},
-            )
-            response.raise_for_status()
-            if not isinstance(response.json(), dict) or not response.json().get("userId"):
-                raise ConnectionCheckError("HoldBoost вернул неожиданный формат профиля.")
+        await client.check_connection()
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in {401, 403}:
             raise ConnectionCheckError(
@@ -146,7 +141,11 @@ async def check_holdboost(settings):
         raise ConnectionCheckError(
             f"HoldBoost временно недоступен (HTTP {exc.response.status_code})."
         ) from None
+    except HoldboostResponseError as exc:
+        raise ConnectionCheckError(str(exc)) from None
     except (httpx.RequestError, ValueError):
         raise ConnectionCheckError(
-            "Не удалось получить профиль HoldBoost. Проверьте сеть и адрес API."
+            "Не удалось прочитать заказы HoldBoost. Проверьте сеть, ключ и адрес API."
         ) from None
+    finally:
+        await client.close()

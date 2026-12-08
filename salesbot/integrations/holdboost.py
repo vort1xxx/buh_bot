@@ -6,6 +6,83 @@ import httpx
 from salesbot.domain import ZERO, HoldboostDay, money, timestamp
 
 
+class HoldboostResponseError(ValueError):
+    """Safe diagnostics: never print profile, order or error-message values."""
+
+
+def response_shape(payload):
+    if isinstance(payload, dict):
+        known = {
+            "data",
+            "result",
+            "items",
+            "orders",
+            "total",
+            "pagination",
+            "meta",
+            "success",
+            "ok",
+            "error",
+            "errors",
+            "message",
+            "code",
+            "user",
+            "profile",
+        }
+        fields = ", ".join(sorted(set(payload) & known)) or "нет ожидаемых полей"
+        return f"объект, поля: {fields}"
+    if isinstance(payload, list):
+        return "массив"
+    return type(payload).__name__
+
+
+def unwrap_response(payload):
+    for _ in range(5):
+        if not isinstance(payload, dict):
+            return payload
+        # A failed business order can have an error field; an API error has no order id.
+        if (
+            payload.get("success") is False
+            or payload.get("ok") is False
+            or ("id" not in payload and (payload.get("error") or payload.get("errors")))
+        ):
+            raise HoldboostResponseError(
+                "HoldBoost сообщил об ошибке API. Проверьте ключ, разрешения и доступность сервиса."
+            )
+        if "id" in payload or "items" in payload:
+            return payload
+        wrapper = next(
+            (key for key in ("data", "result") if isinstance(payload.get(key), (dict, list))), None
+        )
+        if wrapper is None:
+            return payload
+        inner = payload[wrapper]
+        if isinstance(inner, list) and "total" in payload:
+            inner = {"items": inner, "total": payload["total"]}
+        elif isinstance(inner, dict) and "items" in inner and "total" not in inner and "total" in payload:
+            inner = {**inner, "total": payload["total"]}
+        payload = inner
+    raise HoldboostResponseError("HoldBoost: слишком много вложенных оболочек ответа.")
+
+
+def order_page(payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list) or "total" not in payload:
+        raise HoldboostResponseError(
+            "HoldBoost: ожидается список заказов items и счётчик total; получен " + response_shape(payload)
+        )
+    total = payload["total"]
+    if isinstance(total, bool) or not isinstance(total, (int, str)):
+        raise HoldboostResponseError("HoldBoost: total должен быть неотрицательным целым числом.")
+    if isinstance(total, str) and (not total.isascii() or not total.isdigit()):
+        raise HoldboostResponseError("HoldBoost: некорректный счётчик total.")
+    total = int(total)
+    if total < len(payload["items"]) or any(
+        not isinstance(item, dict) or not item.get("id") for item in payload["items"]
+    ):
+        raise HoldboostResponseError("HoldBoost: неполные или некорректные данные списка заказов.")
+    return payload["items"], total
+
+
 class HoldboostClient:
     def __init__(self, settings, client=None):
         self.settings = settings
@@ -26,7 +103,22 @@ class HoldboostClient:
         response = await self.client.get(path, params=params)
         response.raise_for_status()
         # Avoid binary floats at the JSON boundary.
-        return json.loads(response.text, parse_float=Decimal)
+        try:
+            payload = json.loads(response.text, parse_float=Decimal)
+        except ValueError:
+            raise HoldboostResponseError(
+                f"HoldBoost: API вернул не JSON (HTTP {response.status_code})."
+            ) from None
+        return unwrap_response(payload)
+
+    async def check_connection(self):
+        # Probe the authenticated data actually used by reports; profile shape is irrelevant.
+        for service in self.settings.holdboost_services.split(","):
+            if service == "boosts":
+                payload = await self._get("/v1/external/orders", limit=1, offset=0)
+            else:
+                payload = await self._get("/v1/external/members/orders")
+            order_page(payload)
 
     async def _boosts(self):
         offset = 0
@@ -34,9 +126,7 @@ class HoldboostClient:
         seen_pages = set()
         for _ in range(self.settings.max_pages):
             page = await self._get("/v1/external/orders", limit=100, offset=offset)
-            items, total = page["items"], int(page["total"])
-            if not isinstance(items, list) or total < 0:
-                raise ValueError("HoldBoost: неверный формат списка заказов")
+            items, total = order_page(page)
             signature = tuple(str(item["id"]) for item in items)
             if items and signature in seen_pages:
                 raise ValueError("HoldBoost: повтор страницы")
@@ -51,8 +141,8 @@ class HoldboostClient:
 
     async def _members(self):
         page = await self._get("/v1/external/members/orders")
-        items = page["items"]
-        if int(page["total"]) != len(items):
+        items, total = order_page(page)
+        if total != len(items):
             raise ValueError("HoldBoost members: список усечён, пагинация не описана в документации")
         # The documented list omits created_at and total_price; fetch details if needed.
         result = []

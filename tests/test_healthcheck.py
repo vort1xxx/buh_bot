@@ -141,20 +141,23 @@ async def test_telegram_proxy_is_configured_in_shared_runtime_transport(settings
 @pytest.mark.parametrize(
     "status,payload,success",
     [
-        (200, {"userId": "account"}, True),
+        (200, {"items": [], "total": 0}, True),
+        (200, {"success": True, "data": {"items": [], "total": 0}}, True),
+        (200, {"result": {"items": [{"id": "order"}], "total": 1}}, True),
+        (200, {"success": False, "error": {"message": "private error"}}, False),
+        (200, {"success": True, "data": {"balance": 100}}, False),
         (200, {"error": "not a profile"}, False),
         (401, {}, False),
         (403, {}, False),
         (503, {}, False),
     ],
 )
-async def test_holdboost_probe_requires_access_to_real_profile(
-    settings, monkeypatch, status, payload, success
-):
+async def test_holdboost_probe_requires_access_to_order_data(settings, monkeypatch, status, payload, success):
     real_client = httpx.AsyncClient
 
     def respond(request):
-        assert request.url.path == "/v1/external/profile"
+        assert request.url.path == "/v1/external/orders"
+        assert request.url.params["limit"] == "1"
         assert request.headers["X-API-Key"] == settings.holdboost_api_key.get_secret_value()
         return httpx.Response(status, json=payload)
 
