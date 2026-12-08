@@ -24,7 +24,7 @@ class PlayerokClient:
                 token=token or None,
                 cookies=cookies or None,
                 user_agent=self.settings.playerok_user_agent,
-                proxy=self.settings.playerok_proxy.get_secret_value() or None,
+                proxy=self.settings.proxy_for("Playerok"),
                 requests_timeout=self.settings.request_timeout,
             ).get()
         return self.account

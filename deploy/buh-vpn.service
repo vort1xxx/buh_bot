@@ -1,0 +1,20 @@
+[Unit]
+Description=Dedicated VLESS Reality client for the analytics bot
+Wants=network-online.target
+After=network-online.target
+Before=playerok-analytics.service
+PartOf=playerok-analytics.service
+
+[Service]
+Type=simple
+User=salesbot
+Group=salesbot
+ExecStart=/opt/playerok-analytics/bin/buh-xray run -config /opt/playerok-analytics/vpn/client.json
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+

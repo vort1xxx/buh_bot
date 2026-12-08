@@ -13,6 +13,8 @@ class HoldboostClient:
             base_url=settings.holdboost_base_url,
             timeout=settings.request_timeout,
             headers={"X-API-Key": settings.holdboost_api_key.get_secret_value()},
+            proxy=settings.proxy_for("HoldBoost"),
+            trust_env=False,
         )
 
     async def close(self):

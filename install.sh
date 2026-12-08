@@ -102,7 +102,7 @@ fetch_source() {
         git clone --depth 1 --branch "$REPO_BRANCH" -- "$REPO_URL" "$WORK_DIR/source"
         SOURCE_DIR="$WORK_DIR/source"
     fi
-    for required in pyproject.toml .env.example deploy/configure.py deploy/buh deploy/playerok-analytics.service; do
+    for required in pyproject.toml .env.example deploy/configure.py deploy/buh deploy/playerok-analytics.service deploy/buh-vpn.service; do
         [[ -f $SOURCE_DIR/$required ]] || die "В исходниках отсутствует $required. Обновите репозиторий."
     done
 }

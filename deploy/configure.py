@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from salesbot.config import Settings
 from salesbot.healthcheck import ConnectionCheckError, check_holdboost, check_playerok, check_telegram
+from salesbot.vpn import parse_vless, setup_vpn
 
 
 def normalize_token(value):
@@ -227,7 +228,11 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
     return settings
 
 
-def verify_connections(path: Path, prompt=terminal_prompt, checks=None):
+def verify_connections(path: Path, prompt=terminal_prompt, checks=None, vpn_setup=None):
+    vpn_setup = vpn_setup or setup_vpn
+    configured_vless = dotenv_values(path).get("BOT_VLESS_URL")
+    if configured_vless:
+        vpn_setup(path, configured_vless)
     checks = checks or (
         ("Telegram", check_telegram),
         ("Playerok", check_playerok),
@@ -256,6 +261,7 @@ def verify_connections(path: Path, prompt=terminal_prompt, checks=None):
                 while True:
                     raw = prompt(
                         f"HTTP-прокси для {source} (ввод скрыт): http://login:password@IP:PORT; "
+                        "либо VLESS Reality-ссылка для всех API бота. "
                         "«-» — попробовать без прокси; Enter — прервать установку: ",
                         True,
                     )
@@ -264,6 +270,18 @@ def verify_connections(path: Path, prompt=terminal_prompt, checks=None):
                             f"Проверка {source} не завершена. Настройки сохранены; сервис не запускается."
                         )
                     try:
+                        if raw.replace("\\:", ":").startswith("vless://"):
+                            parse_vless(raw)
+                            vpn_setup(path, raw)
+                            # Recheck every API after switching the bot's transport.
+                            return verify_connections(
+                                path, prompt=prompt, checks=checks, vpn_setup=lambda *_: None
+                            )
+                        if settings.bot_vless_url.get_secret_value():
+                            raise ValueError(
+                                "Для бота включён VLESS. Введите новую VLESS-ссылку; "
+                                "для явного отключения удалите BOT_VLESS_URL из .env."
+                            )
                         proxy = "" if raw == "-" else proxy_url(raw)
                     except ValueError as error:
                         print(str(error), file=sys.stderr)

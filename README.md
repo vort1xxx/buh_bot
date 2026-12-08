@@ -51,6 +51,20 @@ curl -fsSL https://raw.githubusercontent.com/vort1xxx/buh_bot/main/install.sh | 
 curl -I --connect-timeout 10 --max-time 20 https://api.telegram.org
 ```
 
+### VLESS Reality только для бота
+
+В запрос прокси установщика можно вставить ссылку `vless://...` (TCP/Reality). Он создаст отдельный клиент Xray **для этого бота**: `/opt/playerok-analytics/bin/buh-xray`, конфиг `/opt/playerok-analytics/vpn/client.json`, сервис `buh-vpn.service`. Поддерживаются `sni`, `fp=firefox` и другие стандартные fingerprint, `pbk`, `sid`, `spx`, необязательный `flow=xtls-rprx-vision`. Ссылка вводится скрыто и хранится в закрытом `.env`; её не нужно добавлять в исходники.
+
+Локальный HTTP-прокси слушает `127.0.0.1:18089` и требует случайный пароль. Бот направляет через него Telegram, Playerok и HoldBoost; при остановленном VPN прямого переключения нет. Системный VPN/TUN, маршруты, DNS VPS и правила firewall не настраиваются. Другие приложения продолжают использовать свои соединения. Уже работающий Xray, его бинарник, сервисы, входящие порты и конфигурация узла не изменяются и не перезапускаются. Новая копия Xray закреплена на версии `26.11.9`, архив проверяется по SHA-256.
+
+Если порт занят, установщик остановится: задайте свободный `BOT_VPN_PORT` в `.env` и повторите установку. Сервис бота получает собственный drop-in `buh-vpn.conf` с зависимостью от `buh-vpn.service`. `buh start/stop/restart` управляют также выделенным VPN-клиентом через systemd. Для диагностики:
+
+```bash
+sudo systemctl status buh-vpn.service
+```
+
+При повторной установке существующая VLESS-конфигурация восстанавливается перед проверками API. Чтобы явно отказаться от этого режима, остановите бота, очистите `BOT_VLESS_URL` и `BOT_VPN_PROXY`, удалите только `/etc/systemd/system/playerok-analytics.service.d/buh-vpn.conf`, выполните `systemctl daemon-reload` и повторите установку. Действующий серверный Xray к этому не относится.
+
 Установка выполняется в `/opt/playerok-analytics`, настройки — `/opt/playerok-analytics/.env`, база — в `data`, логи — в `logs`. Сервис называется `playerok-analytics.service` и работает под отдельным пользователем `salesbot`. Доступ к `.env` имеют root и сервисный пользователь; остальные пользователи читать файл не могут.
 
 Команды доступны из любого каталога; при необходимости они сами запросят права через `sudo`:

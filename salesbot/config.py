@@ -13,6 +13,9 @@ class Settings(BaseSettings):
 
     telegram_bot_token: SecretStr
     telegram_proxy: SecretStr = SecretStr("")
+    bot_vless_url: SecretStr = SecretStr("")
+    bot_vpn_proxy: SecretStr = SecretStr("")
+    bot_vpn_port: int = Field(default=18089, ge=1024, le=65535)
     admin_id: int = Field(gt=0)
     report_chat_id: int | None = None
     playerok_token: SecretStr = SecretStr("")
@@ -95,3 +98,30 @@ class Settings(BaseSettings):
     @property
     def chat_id(self):
         return self.report_chat_id or self.admin_id
+
+    def proxy_for(self, source):
+        if self.bot_vless_url.get_secret_value():
+            proxy = self.bot_vpn_proxy.get_secret_value()
+            if not proxy:
+                raise ValueError("VLESS задан, но локальный прокси не настроен. Повторите установку.")
+            try:
+                address = urlsplit(proxy)
+                valid = (
+                    address.scheme == "http"
+                    and address.hostname == "127.0.0.1"
+                    and address.port == self.bot_vpn_port
+                    and address.username == "buh"
+                    and address.password
+                )
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError(
+                    "BOT_VPN_PROXY должен указывать на закрытый локальный прокси бота. Повторите установку."
+                )
+            return proxy
+        if source == "Telegram":
+            return self.telegram_proxy.get_secret_value() or None
+        if source == "Playerok":
+            return self.playerok_proxy.get_secret_value() or None
+        return None

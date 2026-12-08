@@ -114,7 +114,9 @@ async def check_playerok(settings):
 
 async def check_holdboost(settings):
     try:
-        async with httpx.AsyncClient(timeout=min(settings.request_timeout, 15)) as client:
+        async with httpx.AsyncClient(
+            timeout=min(settings.request_timeout, 15), proxy=settings.proxy_for("HoldBoost"), trust_env=False
+        ) as client:
             response = await client.get(
                 settings.holdboost_base_url + "/v1/external/profile",
                 headers={"X-API-Key": settings.holdboost_api_key.get_secret_value()},
