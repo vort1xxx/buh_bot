@@ -32,11 +32,8 @@ def daily_report(db, day):
         f"Выполнено заказов HoldBoost: {row['holdboost_completed'] if row['holdboost_completed'] is not None else 'нет данных'}\n"
         f"Прочие расходы: {amount(row['extra_expense'])}\n"
         f"<b>Чистая прибыль: {amount(row['net_profit'])}</b>\n\n"
-        f"<b>Топ-5 товаров по выручке</b>\n{top_text(db.products(day, day))}\n\n"
         f"Статус: {labels.get(row['sync_status'], row['sync_status'])}."
     )
-    if row["overrides"]:
-        text += "\nТоп отражает данные API; ручные суммы не распределяются по товарам."
     if row["playerok_status"] == "error" or row["holdboost_status"] == "error":
         text += "\n⚠️ Последнее обновление API не удалось; прежние успешные данные сохранены."
     if row["sync_status"] == "partial":
@@ -77,7 +74,6 @@ def period_report(db, start: date, end: date):
         f"HoldBoost: {amount(totals['holdboost_expense'])}\n"
         f"Прочие расходы: {amount(totals['extra_expense'])}\n"
         f"<b>Прибыль: {amount(totals['net_profit'])}</b>\n"
-        f"Записано дней: {len(rows)}; неполных: {partial}; без записи: {gaps}.\n\n"
-        f"<b>Топ-5 за период</b>\n{top_text(db.products(start, end))}\n"
-        "Топ и суммы относятся к собранной истории. /backfill — загрузка прошлых дат."
+        f"Записано дней: {len(rows)}; неполных: {partial}; без записи: {gaps}.\n"
+        "Суммы относятся к собранной истории. /backfill — загрузка прошлых дат."
     )
