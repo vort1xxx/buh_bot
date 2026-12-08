@@ -2,11 +2,21 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from datetime import datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from salesbot.domain import ZERO, HoldboostDay, money, timestamp
+
+
+def order_timestamp(value):
+    """Treat HoldBoost timestamps without an offset as Moscow local time."""
+    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo("Europe/Moscow"))
+    return timestamp(parsed)
 
 
 class HoldboostResponseError(ValueError):
@@ -204,16 +214,16 @@ class HoldboostClient:
                 identity = (service, str(item["id"]))
                 previous = result.get(identity)
                 if previous is not None:
-                    if timestamp(previous["created_at"]) != timestamp(item["created_at"]) or money(
-                        previous["total_price"]
-                    ) != money(item["total_price"]):
+                    if order_timestamp(previous["created_at"]) != order_timestamp(
+                        item["created_at"]
+                    ) or money(previous["total_price"]) != money(item["total_price"]):
                         raise HoldboostResponseError(
                             "HoldBoost: один ID заказа имеет разные дату или стоимость в ответах ключей."
                         )
 
                     def version(order):
                         return (
-                            timestamp(
+                            order_timestamp(
                                 order.get("updated_at") or order.get("completed_at") or order["created_at"]
                             ),
                             ranks.get(str(order["status"]).upper(), 9),
@@ -239,7 +249,7 @@ class HoldboostClient:
                 "COOLDOWN",
             }:
                 raise ValueError(f"HoldBoost: неизвестный статус {status}")
-            if timestamp(item["created_at"]).astimezone(zone).date() != day:
+            if order_timestamp(item["created_at"]).astimezone(zone).date() != day:
                 continue
             # Failed orders have undocumented refund semantics: require manual confirmation.
             if status == "FAILED":
