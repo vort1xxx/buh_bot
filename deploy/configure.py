@@ -15,14 +15,42 @@ from salesbot.config import Settings
 from salesbot.healthcheck import ConnectionCheckError, check_holdboost, check_playerok, check_telegram
 
 
-def valid_token(value):
-    if not value or "replace_with" in value:
-        return False
+def normalize_token(value):
+    value = (value or "").strip().removeprefix("\ufeff")
+    # Some SSH terminals preserve bracketed-paste markers in password input.
+    value = value.removeprefix("\x1b[200~").removesuffix("\x1b[201~").strip()
+    if value.startswith("TELEGRAM_BOT_TOKEN="):
+        value = value.partition("=")[2].strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        value = value[1:-1].strip()
+    return value
+
+
+def token_error(value):
+    if not value:
+        return "Получен пустой ввод. Вставьте токен и нажмите Enter; символы при вводе скрыты."
+    if "replace_with" in value:
+        return "Введён пример из .env.example. Нужен настоящий токен от BotFather."
+    if any(char.isspace() for char in value):
+        return "Внутри токена есть пробел или перенос строки. Скопируйте только токен целиком."
+    if any(ord(char) < 32 or char in "\x7f\ufeff\u200b" for char in value):
+        return "В токен попали управляющие или невидимые символы. Скопируйте его заново."
+    left, separator, right = value.partition(":")
+    if not separator:
+        return "В полученном вводе нет двоеточия «:». Формат токена Telegram: числовой_ID:секрет."
+    if not left.isascii() or not left.isdigit():
+        return "До двоеточия должен быть числовой ID бота. Вставьте токен от BotFather целиком."
+    if not right:
+        return "После двоеточия нет секретной части. Вставьте полный токен от BotFather."
     try:
         validate_token(value)
     except TokenValidationError:
-        return False
-    return True
+        return "Формат токена не принят библиотекой Telegram. Скопируйте токен от BotFather заново."
+    return None
+
+
+def valid_token(value):
+    return token_error(value) is None
 
 
 def valid_admin(value):
@@ -96,14 +124,18 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
     # A just-created example has a syntactically valid but fake admin id.
     template = fresh or "replace_with" in (values.get("TELEGRAM_BOT_TOKEN") or "")
     admin = "" if template else values.get("ADMIN_ID", "")
-    token = values.get("TELEGRAM_BOT_TOKEN", "")
+    token = normalize_token(values.get("TELEGRAM_BOT_TOKEN", ""))
     changes = {}
+    if valid_token(token) and token != values.get("TELEGRAM_BOT_TOKEN"):
+        changes["TELEGRAM_BOT_TOKEN"] = token
     while not valid_token(token):
-        token = prompt("Токен Telegram-бота (ввод скрыт): ", True)
-        if not valid_token(token):
-            print("Нужен токен от BotFather в формате ID:секрет.", file=sys.stderr)
+        token = normalize_token(prompt("Токен Telegram-бота (ввод скрыт): ", True))
+        error = token_error(token)
+        if error:
+            print(error, file=sys.stderr, flush=True)
         else:
             changes["TELEGRAM_BOT_TOKEN"] = token
+            print("Формат токена принят. Действительность проверится подключением к Telegram.", flush=True)
     while not valid_admin(admin):
         admin = prompt("Ваш числовой Telegram ADMIN_ID: ", False)
         if not valid_admin(admin):

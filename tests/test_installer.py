@@ -6,12 +6,56 @@ from pathlib import Path
 import pytest
 from dotenv import dotenv_values
 
-from deploy.configure import configure, proxy_url, verify_connections
+from deploy.configure import configure, normalize_token, proxy_url, token_error, verify_connections
 from salesbot.healthcheck import ConnectionCheckError
 
 ROOT = Path(__file__).resolve().parents[1]
 GIT_BASH = Path("C:/Program Files/Git/bin/bash.exe")
 BASH = str(GIT_BASH) if os.name == "nt" and GIT_BASH.exists() else shutil.which("bash")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        " 123456789:TEST_ONLY_TOKEN \n",
+        "'123456789:TEST_ONLY_TOKEN'",
+        'TELEGRAM_BOT_TOKEN="123456789:TEST_ONLY_TOKEN"',
+        "\ufeff123456789:TEST_ONLY_TOKEN",
+        "\x1b[200~123456789:TEST_ONLY_TOKEN\x1b[201~",
+    ],
+)
+def test_pasted_token_is_normalized_without_changing_secret(value):
+    assert normalize_token(value) == "123456789:TEST_ONLY_TOKEN"
+    assert token_error(normalize_token(value)) is None
+
+
+@pytest.mark.parametrize(
+    "value,diagnosis",
+    [
+        ("", "пустой ввод"),
+        ("123456789:TEST ONLY TOKEN", "пробел"),
+        ("123456789TEST_ONLY_TOKEN", "двоеточия"),
+        ("username:TEST_ONLY_TOKEN", "числовой ID"),
+        ("123456789:", "секретной части"),
+        ("123456789:TEST\u200b_ONLY_TOKEN", "невидимые"),
+    ],
+)
+def test_rejected_token_reports_reason_without_showing_secret(value, diagnosis):
+    message = token_error(value)
+    assert diagnosis in message
+    assert "TEST_ONLY_TOKEN" not in message
+
+
+def test_full_env_assignment_is_accepted_by_interactive_setup(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("ADMIN_ID=100\nPLAYEROK_TOKEN=playerok\nHOLDBOOST_API_KEY=holdboost\n", encoding="utf-8")
+    answers = iter(["", 'TELEGRAM_BOT_TOKEN="123456789:TEST_ONLY_TOKEN"'])
+    configure(env, prompt=lambda *args: next(answers))
+    assert dotenv_values(env)["TELEGRAM_BOT_TOKEN"] == "123456789:TEST_ONLY_TOKEN"
+    output = capsys.readouterr()
+    assert "пустой ввод" in output.err
+    assert "Формат токена принят" in output.out
+    assert "TEST_ONLY_TOKEN" not in output.out + output.err
 
 
 def test_new_install_prompts_and_quotes_secret_without_shell_evaluation(tmp_path, monkeypatch):
