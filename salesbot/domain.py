@@ -62,7 +62,7 @@ class PlayerokDay:
     revenue: Decimal = ZERO
     operation_count: int = 0
     expense: Decimal = ZERO
-    products: list[Product] = field(default_factory=list)
+    products: list[Product] | None = field(default_factory=list)
 
 
 @dataclass
@@ -109,9 +109,10 @@ def aggregate_playerok(transactions, day: date, zone: ZoneInfo, product_lookup) 
         result.revenue += net
         result.operation_count += 1
         deal_id = getattr(getattr(current, "props", None), "deal_id", None)
-        key, name = product_lookup(deal_id) if deal_id else ("unknown", "Товар не указан API")
-        product = products.setdefault(str(key), Product(str(key), str(name)[:180]))
-        product.count += 1
-        product.revenue += net
-    result.products = list(products.values())
+        if product_lookup is not None:
+            key, name = product_lookup(deal_id) if deal_id else ("unknown", "Товар не указан API")
+            product = products.setdefault(str(key), Product(str(key), str(name)[:180]))
+            product.count += 1
+            product.revenue += net
+    result.products = list(products.values()) if product_lookup is not None else None
     return result

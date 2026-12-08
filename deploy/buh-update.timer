@@ -1,0 +1,11 @@
+[Unit]
+Description=Check analytics bot updates every 30 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+RandomizedDelaySec=2min
+Unit=buh-update.service
+
+[Install]
+WantedBy=timers.target

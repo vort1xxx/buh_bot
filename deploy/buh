@@ -4,7 +4,7 @@ set -Eeuo pipefail
 SERVICE="playerok-analytics.service"
 
 usage() {
-    printf 'Использование: buh {start|stop|restart|status|log}\n'
+    printf 'Использование: buh {start|stop|restart|status|log|update|update-log}\n'
 }
 
 privileged() {
@@ -29,6 +29,13 @@ case "$1" in
         ;;
     log)
         privileged journalctl --unit="$SERVICE" --lines=100 --follow --no-pager
+        ;;
+    update)
+        privileged systemctl start --no-block buh-update.service
+        printf 'Проверка обновлений запущена. Журнал: buh update-log\n'
+        ;;
+    update-log)
+        privileged journalctl --unit=buh-update.service --lines=100 --follow --no-pager
         ;;
     --help|-h|help)
         usage

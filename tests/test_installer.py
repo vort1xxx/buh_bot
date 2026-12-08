@@ -372,7 +372,7 @@ def test_installer_mocked_update_keeps_data_and_creates_service_and_cli(tmp_path
         SCRIPT_DIR="$test_root/source"
         mkdir -p "$SCRIPT_DIR/deploy" "$INSTALL_DIR/data" "$INSTALL_DIR/logs"
         cp pyproject.toml .env.example "$SCRIPT_DIR/"
-        cp deploy/configure.py deploy/buh deploy/playerok-analytics.service deploy/buh-vpn.service "$SCRIPT_DIR/deploy/"
+        cp deploy/configure.py deploy/buh deploy/playerok-analytics.service deploy/buh-vpn.service deploy/update.py deploy/update-run.sh deploy/buh-update.service deploy/buh-update.timer "$SCRIPT_DIR/deploy/"
         printf 'do not overwrite\n' > "$INSTALL_DIR/.env"
         printf 'private database\n' > "$INSTALL_DIR/data/analytics.sqlite3"
         printf 'repository-env-must-not-overwrite\n' > "$SCRIPT_DIR/.env"
@@ -410,6 +410,7 @@ def test_installer_mocked_update_keeps_data_and_creates_service_and_cli(tmp_path
         }
         install_python_dependencies() { [[ $started == 0 ]]; }
         configure_bot() { :; }
+        install_updater() { :; }
         main --local
     """,
         tmp_path.as_posix(),

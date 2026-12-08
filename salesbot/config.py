@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     max_pages: int = Field(default=10000, ge=1)
     initial_date: date | None = None
     catchup_batch: int = Field(default=7, ge=1, le=31)
+    api_concurrency: int = Field(default=2, ge=1, le=4)
 
     @field_validator("telegram_proxy")
     @classmethod
@@ -98,6 +99,14 @@ class Settings(BaseSettings):
     @property
     def chat_id(self):
         return self.report_chat_id or self.admin_id
+
+    @property
+    def holdboost_keys(self):
+        return tuple(
+            dict.fromkeys(
+                key.strip() for key in self.holdboost_api_key.get_secret_value().split(",") if key.strip()
+            )
+        )
 
     def proxy_for(self, source):
         if self.bot_vless_url.get_secret_value():

@@ -153,11 +153,8 @@ class Database:
                     playerok_status='ok' WHERE day=?""",
                     (cents(playerok.revenue), playerok.operation_count, cents(playerok.expense), str(day)),
                 )
-                self.conn.execute("DELETE FROM daily_products WHERE day=?", (str(day),))
-                self.conn.executemany(
-                    "INSERT INTO daily_products VALUES (?,?,?,?,?)",
-                    [(str(day), p.key, p.name, p.count, cents(p.revenue)) for p in playerok.products],
-                )
+                if playerok.products is not None:
+                    self._replace_products(day, playerok.products)
             elif "Playerok" in errors:
                 self.conn.execute("UPDATE daily_stats SET playerok_status='error' WHERE day=?", (str(day),))
             if holdboost is not None:
@@ -174,6 +171,17 @@ class Database:
             )
             self._recalculate(day)
         return self.get(day)
+
+    def _replace_products(self, day, products):
+        self.conn.execute("DELETE FROM daily_products WHERE day=?", (str(day),))
+        self.conn.executemany(
+            "INSERT INTO daily_products VALUES (?,?,?,?,?)",
+            [(str(day), p.key, p.name, p.count, cents(p.revenue)) for p in products],
+        )
+
+    def replace_products(self, day, products):
+        with self.conn:
+            self._replace_products(day, products)
 
     def get(self, day):
         row = self.conn.execute("SELECT * FROM daily_stats WHERE day=?", (str(day),)).fetchone()

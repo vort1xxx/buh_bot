@@ -1,4 +1,7 @@
+import asyncio
 import json
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from decimal import Decimal
 
 import httpx
@@ -86,21 +89,35 @@ def order_page(payload):
 class HoldboostClient:
     def __init__(self, settings, client=None):
         self.settings = settings
+        self._batch = ContextVar(f"holdboost_batch_{id(self)}", default=None)
+        self._requests = asyncio.Semaphore(settings.api_concurrency)
         self.client = client or httpx.AsyncClient(
             base_url=settings.holdboost_base_url,
             timeout=settings.request_timeout,
-            headers={"X-API-Key": settings.holdboost_api_key.get_secret_value()},
+            headers={"X-API-Key": settings.holdboost_keys[0] if settings.holdboost_keys else ""},
             proxy=settings.proxy_for("HoldBoost"),
             trust_env=False,
         )
 
+    @asynccontextmanager
+    async def batch(self):
+        snapshot = {}
+        token = self._batch.set(snapshot)
+        try:
+            yield
+        finally:
+            self._batch.reset(token)
+            snapshot.clear()
+
     async def close(self):
         await self.client.aclose()
 
-    async def _get(self, path, **params):
-        if not self.settings.holdboost_api_key.get_secret_value():
+    async def _get(self, path, api_key=None, **params):
+        keys = self.settings.holdboost_keys
+        if not keys:
             raise ValueError("Не заполнен HOLDBOOST_API_KEY в .env")
-        response = await self.client.get(path, params=params)
+        async with self._requests:
+            response = await self.client.get(path, params=params, headers={"X-API-Key": api_key or keys[0]})
         response.raise_for_status()
         # Avoid binary floats at the JSON boundary.
         try:
@@ -113,19 +130,22 @@ class HoldboostClient:
 
     async def check_connection(self):
         # Probe the authenticated data actually used by reports; profile shape is irrelevant.
-        for service in self.settings.holdboost_services.split(","):
-            if service == "boosts":
-                payload = await self._get("/v1/external/orders", limit=1, offset=0)
-            else:
-                payload = await self._get("/v1/external/members/orders")
-            order_page(payload)
+        for key in self.settings.holdboost_keys:
+            for service in self.settings.holdboost_services.split(","):
+                if service == "boosts":
+                    payload = await self._get("/v1/external/orders", api_key=key, limit=1, offset=0)
+                else:
+                    payload = await self._get("/v1/external/members/orders", api_key=key)
+                order_page(payload)
+        if not self.settings.holdboost_keys:
+            raise ValueError("Не заполнен HOLDBOOST_API_KEY в .env")
 
-    async def _boosts(self):
+    async def _boosts(self, key=None):
         offset = 0
         result = []
         seen_pages = set()
         for _ in range(self.settings.max_pages):
-            page = await self._get("/v1/external/orders", limit=100, offset=offset)
+            page = await self._get("/v1/external/orders", api_key=key, limit=100, offset=offset)
             items, total = order_page(page)
             signature = tuple(str(item["id"]) for item in items)
             if items and signature in seen_pages:
@@ -139,8 +159,8 @@ class HoldboostClient:
                 raise ValueError("HoldBoost: неполная страница до конца списка")
         raise ValueError("HoldBoost: достигнут MAX_PAGES")
 
-    async def _members(self):
-        page = await self._get("/v1/external/members/orders")
+    async def _members(self, key=None):
+        page = await self._get("/v1/external/members/orders", api_key=key)
         items, total = order_page(page)
         if total != len(items):
             raise ValueError("HoldBoost members: список усечён, пагинация не описана в документации")
@@ -148,36 +168,87 @@ class HoldboostClient:
         result = []
         for item in items:
             if "created_at" not in item or "total_price" not in item:
-                item = await self._get(f"/v1/external/members/orders/{item['id']}")
+                item = await self._get(f"/v1/external/members/orders/{item['id']}", api_key=key)
             result.append(item)
+        return result
+
+    async def _snapshot(self):
+        cached = self._batch.get()
+        if cached is not None and "orders" in cached:
+            return cached["orders"]
+        if not self.settings.holdboost_keys:
+            raise ValueError("Не заполнен HOLDBOOST_API_KEY в .env")
+        sources = [
+            (service, key)
+            for service in self.settings.holdboost_services.split(",")
+            for key in self.settings.holdboost_keys
+        ]
+        pages = await asyncio.gather(
+            *[self._boosts(key) if service == "boosts" else self._members(key) for service, key in sources],
+            return_exceptions=True,
+        )
+        for page in pages:
+            if isinstance(page, BaseException):
+                raise page
+        result = {}
+        ranks = {
+            "PENDING": 0,
+            "PROCESSING": 1,
+            "ACTION_REQUIRED": 1,
+            "COOLDOWN": 1,
+            "COMPLETED": 2,
+            "FAILED": 3,
+        }
+        for (service, _), items in zip(sources, pages, strict=True):
+            for item in items:
+                identity = (service, str(item["id"]))
+                previous = result.get(identity)
+                if previous is not None:
+                    if timestamp(previous["created_at"]) != timestamp(item["created_at"]) or money(
+                        previous["total_price"]
+                    ) != money(item["total_price"]):
+                        raise HoldboostResponseError(
+                            "HoldBoost: один ID заказа имеет разные дату или стоимость в ответах ключей."
+                        )
+
+                    def version(order):
+                        return (
+                            timestamp(
+                                order.get("updated_at") or order.get("completed_at") or order["created_at"]
+                            ),
+                            ranks.get(str(order["status"]).upper(), 9),
+                        )
+
+                    if version(previous) >= version(item):
+                        continue
+                result[identity] = item
+        if cached is not None:
+            cached["orders"] = result
         return result
 
     async def collect(self, day, zone):
         expense, completed = ZERO, 0
-        for service in self.settings.holdboost_services.split(","):
-            items = await (self._boosts() if service == "boosts" else self._members())
-            unique = {str(item["id"]): item for item in items}
-            for item in unique.values():
-                status = str(item["status"]).upper()
-                if status not in {
-                    "PENDING",
-                    "PROCESSING",
-                    "COMPLETED",
-                    "FAILED",
-                    "ACTION_REQUIRED",
-                    "COOLDOWN",
-                }:
-                    raise ValueError(f"HoldBoost: неизвестный статус {status}")
-                if timestamp(item["created_at"]).astimezone(zone).date() != day:
-                    continue
-                # Failed orders have undocumented refund semantics: require manual confirmation.
-                if status == "FAILED":
-                    raise ValueError(
-                        f"HoldBoost {service}: есть FAILED за {day}; проверьте списание/возврат вручную"
-                    )
-                price = money(item["total_price"])
-                if price < 0:
-                    raise ValueError("HoldBoost: отрицательная стоимость заказа")
-                expense += price
-                completed += int(status == "COMPLETED")
+        for (service, _), item in (await self._snapshot()).items():
+            status = str(item["status"]).upper()
+            if status not in {
+                "PENDING",
+                "PROCESSING",
+                "COMPLETED",
+                "FAILED",
+                "ACTION_REQUIRED",
+                "COOLDOWN",
+            }:
+                raise ValueError(f"HoldBoost: неизвестный статус {status}")
+            if timestamp(item["created_at"]).astimezone(zone).date() != day:
+                continue
+            # Failed orders have undocumented refund semantics: require manual confirmation.
+            if status == "FAILED":
+                raise ValueError(
+                    f"HoldBoost {service}: есть FAILED за {day}; проверьте списание/возврат вручную"
+                )
+            price = money(item["total_price"])
+            if price < 0:
+                raise ValueError("HoldBoost: отрицательная стоимость заказа")
+            expense += price
+            completed += int(status == "COMPLETED")
         return HoldboostDay(money(expense), completed)

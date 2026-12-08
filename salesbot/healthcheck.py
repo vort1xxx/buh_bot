@@ -26,6 +26,7 @@ class ConnectionCheckError(RuntimeError):
 
 def safe_error(settings, exc):
     secrets = [value.get_secret_value() for value in vars(settings).values() if isinstance(value, SecretStr)]
+    secrets.extend(settings.holdboost_keys)
     cause = exc.__cause__ or exc.__context__
     detail = f"{type(exc).__name__}: {exc}"
     if cause is not None and cause is not exc:

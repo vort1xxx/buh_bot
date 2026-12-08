@@ -12,4 +12,7 @@ logs/
 *.db*
 /vpn/
 /bin/
+/.updates/
+/.release
+/.release-files
 

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,27 @@ class AnalyticsService:
         self.send, self.redact = send, redact
         self.lock = asyncio.Lock()
         self.scheduled_lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def batch(self):
+        # Only real clients opt in; snapshots are isolated from other Telegram tasks by ContextVar.
+        async with AsyncExitStack() as stack:
+            for source in (self.playerok, self.holdboost):
+                if callable(getattr(type(source), "batch", None)):
+                    await stack.enter_async_context(source.batch())
+            yield
+
+    async def refresh_products(self, start, end):
+        async with self.lock, self.batch():
+            for row in self.db.rows(start, end):
+                day = date.fromisoformat(row["day"])
+                result, error = await self.retry(
+                    "Playerok/top", day, lambda: self.playerok.collect_products(day, self.zone)
+                )
+                if error:
+                    return False
+                self.db.replace_products(day, result.products or [])
+        return True
 
     @property
     def zone(self):
@@ -42,11 +64,9 @@ class AnalyticsService:
             mode = self.db.setting("duplicate_mode", self.settings.duplicate_mode)
             if current and mode == "skip" and not force and current["sync_status"] in {"ok", "manual"}:
                 return current
-            playerok, p_error = await self.retry(
-                "Playerok", day, lambda: self.playerok.collect(day, self.zone)
-            )
-            holdboost, h_error = await self.retry(
-                "HoldBoost", day, lambda: self.holdboost.collect(day, self.zone)
+            (playerok, p_error), (holdboost, h_error) = await asyncio.gather(
+                self.retry("Playerok", day, lambda: self.playerok.collect(day, self.zone)),
+                self.retry("HoldBoost", day, lambda: self.holdboost.collect(day, self.zone)),
             )
             errors = {
                 source: error for source, error in (("Playerok", p_error), ("HoldBoost", h_error)) if error
@@ -121,7 +141,7 @@ class AnalyticsService:
     async def scheduled(self, now=None):
         if self.scheduled_lock.locked():
             return
-        async with self.scheduled_lock:
+        async with self.scheduled_lock, self.batch():
             try:
                 now = now or datetime.now(self.zone)
                 now = now.astimezone(self.zone)

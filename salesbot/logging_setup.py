@@ -57,6 +57,7 @@ def configure_logging(settings):
         for part in settings.playerok_cookies.get_secret_value().split(";")
         if "=" in part
     ]
+    secrets += list(settings.holdboost_keys)
     redact = Redactor(secrets)
     settings.log_directory.mkdir(parents=True, exist_ok=True)
     formatter = JsonFormatter(redact)

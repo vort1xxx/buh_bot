@@ -1,0 +1,17 @@
+[Unit]
+Description=Update analytics bot from GitHub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/playerok-analytics
+Environment=HOME=/opt/playerok-analytics/.updates
+Environment=PIP_CACHE_DIR=/opt/playerok-analytics/.updates/pip-cache
+ExecStart=/usr/local/lib/buh/update-run.sh
+TimeoutStartSec=45min
+UMask=0022
+PrivateTmp=true
+ProtectHome=true
+NoNewPrivileges=true

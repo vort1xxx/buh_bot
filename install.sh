@@ -102,7 +102,7 @@ fetch_source() {
         git clone --depth 1 --branch "$REPO_BRANCH" -- "$REPO_URL" "$WORK_DIR/source"
         SOURCE_DIR="$WORK_DIR/source"
     fi
-    for required in pyproject.toml .env.example deploy/configure.py deploy/buh deploy/playerok-analytics.service deploy/buh-vpn.service; do
+    for required in pyproject.toml .env.example deploy/configure.py deploy/buh deploy/playerok-analytics.service deploy/buh-vpn.service deploy/update.py deploy/update-run.sh deploy/buh-update.service deploy/buh-update.timer; do
         [[ -f $SOURCE_DIR/$required ]] || die "В исходниках отсутствует $required. Обновите репозиторий."
     done
 }
@@ -128,12 +128,19 @@ install_files() {
     if [[ $(cd -- "$SOURCE_DIR" && pwd -P) != "$(cd -- "$INSTALL_DIR" && pwd -P)" ]]; then
         tar -C "$SOURCE_DIR" --exclude='.git' --exclude='.env' --exclude='.venv' \
             --exclude='data' --exclude='logs' --exclude='.reference' --exclude='.pytest_cache' \
+            --exclude='vpn' --exclude='bin' --exclude='.updates' --exclude='.release' --exclude='.release-files' \
             --exclude='.ruff_cache' --exclude='__pycache__' --exclude='*.egg-info' -cf - . | \
             tar -C "$INSTALL_DIR" --no-same-owner -xf -
     fi
-    for path in "$INSTALL_DIR/.env" "$INSTALL_DIR/.venv" "$INSTALL_DIR/data" "$INSTALL_DIR/logs"; do
+    for path in "$INSTALL_DIR/.env" "$INSTALL_DIR/data" "$INSTALL_DIR/logs"; do
         [[ ! -L $path ]] || die "Путь $path не должен быть символической ссылкой."
     done
+    if [[ -L $INSTALL_DIR/.venv ]]; then
+        case "$(readlink -f -- "$INSTALL_DIR/.venv")" in
+            "$INSTALL_DIR"/.updates/venv-*) ;;
+            *) die "Ссылка .venv должна вести на окружение автообновления внутри .updates." ;;
+        esac
+    fi
     install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$INSTALL_DIR/data" "$INSTALL_DIR/logs"
     # Existing databases/logs might have been created manually by root.
     chown -R -- "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/data" "$INSTALL_DIR/logs"
@@ -185,6 +192,19 @@ create_service() {
     STOPPED_SERVICE=0
 }
 
+install_updater() {
+    info "Включаю автообновление из GitHub каждые 30 минут"
+    [[ ! -L $INSTALL_DIR/.updates ]] || die "Каталог .updates не должен быть ссылкой."
+    install -d -m 0755 "$INSTALL_DIR/.updates" /usr/local/lib/buh
+    install -m 0644 "$INSTALL_DIR/deploy/update.py" /usr/local/lib/buh/update.py
+    install -m 0755 "$INSTALL_DIR/deploy/update-run.sh" /usr/local/lib/buh/update-run.sh
+    install -m 0644 "$INSTALL_DIR/deploy/buh-update.service" /etc/systemd/system/buh-update.service
+    install -m 0644 "$INSTALL_DIR/deploy/buh-update.timer" /etc/systemd/system/buh-update.timer
+    "$INSTALL_DIR/.venv/bin/python" /usr/local/lib/buh/update.py --record "$SOURCE_DIR"
+    systemctl daemon-reload
+    systemctl enable --now buh-update.timer
+}
+
 main() {
     local mode=remote
     case "${1:-}" in
@@ -204,8 +224,9 @@ main() {
     install_python_dependencies
     configure_bot
     create_service
+    install_updater
     info "Установка завершена. Отправьте /start своему Telegram-боту."
-    printf '\n  buh start    — запустить\n  buh stop     — остановить\n  buh restart  — перезапустить\n  buh status   — состояние\n  buh log      — журнал в реальном времени (Ctrl+C — выход)\n\n'
+    printf '\n  buh start      — запустить\n  buh stop       — остановить\n  buh restart    — перезапустить\n  buh status     — состояние\n  buh log        — журнал бота (Ctrl+C — выход)\n  buh update     — проверить обновления сейчас\n  buh update-log — журнал обновлений\n\n'
 }
 
 if [[ -z ${BASH_SOURCE[0]:-} || ${BASH_SOURCE[0]} == "$0" ]]; then

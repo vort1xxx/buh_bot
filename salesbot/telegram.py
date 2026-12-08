@@ -202,6 +202,10 @@ def build_router(service, db, settings, reschedule):
     async def top_callback(callback: CallbackQuery):
         await callback.answer()
         start, end = bounds(callback.data.split(":")[1])
+        await callback.message.answer("Получаю названия товаров для топа…")
+        if not await service.refresh_products(start, end):
+            await callback.message.answer("Не удалось обновить топ. Подробности: /errors.")
+            return
         await callback.message.answer(
             f"<b>Топ-5 {start} — {end}</b>\n{top_text(db.products(start, end))}\n"
             "По данным API за собранные дни."
@@ -347,15 +351,16 @@ def build_router(service, db, settings, reschedule):
                 raise ValueError("Диапазон должен включать от 1 до 31 дня")
             await message.answer(f"Собираю историю {start} — {end}. Это может занять несколько минут.")
             day = start
-            while day <= end:
-                row = await service.collect(day)
-                if row["sync_status"] == "partial" or row["last_error"]:
-                    await message.answer(
-                        f"Загрузка остановлена на {day} из-за ошибки API. "
-                        "После исправления продолжите с этой даты."
-                    )
-                    return
-                day += timedelta(days=1)
+            async with service.batch():
+                while day <= end:
+                    row = await service.collect(day)
+                    if row["sync_status"] == "partial" or row["last_error"]:
+                        await message.answer(
+                            f"Загрузка остановлена на {day} из-за ошибки API. "
+                            "После исправления продолжите с этой даты."
+                        )
+                        return
+                    day += timedelta(days=1)
             await message.answer(period_report(db, start, end))
         except ValueError as exc:
             await message.answer(f"Ошибка: {escape(str(exc))}. Формат: /backfill YYYY-MM-DD YYYY-MM-DD")

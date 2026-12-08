@@ -199,7 +199,9 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
             changes["PLAYEROK_COOKIES"] = cookies
     key = values.get("HOLDBOOST_API_KEY") or ""
     while not key:
-        key = prompt("API-ключ HoldBoost с правом чтения (ввод скрыт, обязательно): ", True)
+        key = prompt(
+            "API-ключи HoldBoost с правом чтения (один или несколько через запятую; ввод скрыт): ", True
+        )
         if key:
             changes["HOLDBOOST_API_KEY"] = key
         else:

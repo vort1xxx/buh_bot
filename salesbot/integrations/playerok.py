@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 from salesbot.domain import aggregate_playerok
 from salesbot.playerok_assets import ensure_playerok_ca
@@ -10,6 +12,17 @@ class PlayerokClient:
         self.account_factory = account_factory
         self.lock = asyncio.Lock()
         self.account = None
+        self._batch = ContextVar(f"playerok_batch_{id(self)}", default=None)
+
+    @asynccontextmanager
+    async def batch(self):
+        snapshot = {}
+        token = self._batch.set(snapshot)
+        try:
+            yield
+        finally:
+            self._batch.reset(token)
+            snapshot.clear()
 
     def _connect(self):
         if self.account is None:
@@ -31,8 +44,11 @@ class PlayerokClient:
             ).get()
         return self.account
 
-    def _collect(self, day, zone):
+    def _transactions(self):
         self._connect()
+        snapshot = self._batch.get()
+        if snapshot is not None and "transactions" in snapshot:
+            return snapshot["transactions"]
         # Full current history is intentional: later SELL records for a frozen deal
         # must retain the original day's anchor without a persistent order ledger.
         transactions = []
@@ -50,7 +66,14 @@ class PlayerokClient:
             cursors.add(cursor)
         else:
             raise ValueError("Playerok: достигнут MAX_PAGES; неполные суммы не сохраняются")
-        products = {}
+        if snapshot is not None:
+            snapshot["transactions"] = transactions
+        return transactions
+
+    def _collect(self, day, zone, with_products=False):
+        transactions = self._transactions()
+        snapshot = self._batch.get()
+        products = snapshot.setdefault("products", {}) if snapshot is not None else {}
 
         def lookup(deal_id):
             if deal_id not in products:
@@ -62,11 +85,15 @@ class PlayerokClient:
                     products[deal_id] = (str(deal.item.id), deal.item.name)
             return products[deal_id]
 
-        return aggregate_playerok(transactions, day, zone, lookup)
+        return aggregate_playerok(transactions, day, zone, lookup if with_products else None)
 
     async def collect(self, day, zone):
         async with self.lock:
             return await asyncio.to_thread(self._collect, day, zone)
+
+    async def collect_products(self, day, zone):
+        async with self.lock:
+            return await asyncio.to_thread(self._collect, day, zone, True)
 
     async def check_connection(self):
         async with self.lock:
