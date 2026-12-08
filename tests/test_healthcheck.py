@@ -53,6 +53,18 @@ async def test_playerok_check_returns_refreshed_cookies_without_loading_daily_hi
     probe.assert_awaited_once_with()
 
 
+async def test_playerok_missing_file_diagnostic_shows_filename_without_asking_for_proxy(
+    settings, monkeypatch
+):
+    error = FileNotFoundError(2, "No such file or directory", "/venv/site-packages/playerokapi/cacert.pem")
+    probe = AsyncMock(side_effect=error)
+    monkeypatch.setattr("salesbot.healthcheck.PlayerokClient", lambda _: NS(check_connection=probe))
+    with pytest.raises(ConnectionCheckError) as caught:
+        await check_playerok(settings)
+    assert "cacert.pem" in str(caught.value)
+    assert caught.value.can_try_proxy is False
+
+
 async def test_telegram_probe_reports_invalid_token_and_closes_session(settings, monkeypatch):
     bot = NS(
         get_me=AsyncMock(side_effect=TelegramUnauthorizedError(method=GetMe(), message="Unauthorized")),

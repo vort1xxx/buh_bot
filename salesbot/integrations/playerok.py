@@ -1,6 +1,7 @@
 import asyncio
 
 from salesbot.domain import aggregate_playerok
+from salesbot.playerok_assets import ensure_playerok_ca
 
 
 class PlayerokClient:
@@ -13,6 +14,7 @@ class PlayerokClient:
     def _connect(self):
         if self.account is None:
             if self.account_factory is None:
+                ensure_playerok_ca()
                 from playerokapi.account import Account
 
                 self.account_factory = Account

@@ -150,6 +150,8 @@ install_python_dependencies() {
     "$INSTALL_DIR/.venv/bin/python" -m pip install --upgrade pip
     # The project pins PlayerokAPI to the tested commit in pyproject.toml.
     "$INSTALL_DIR/.venv/bin/python" -m pip install --upgrade "$INSTALL_DIR"
+    info "Подготавливаю сертификаты PlayerokAPI"
+    "$INSTALL_DIR/.venv/bin/python" -c 'from salesbot.playerok_assets import ensure_playerok_ca; ensure_playerok_ca()'
     info "Подготавливаю нативную TLS-библиотеку PlayerokAPI"
     "$INSTALL_DIR/.venv/bin/python" -c 'from tls_requests.models.libraries import TLSLibrary; TLSLibrary.load()'
 }

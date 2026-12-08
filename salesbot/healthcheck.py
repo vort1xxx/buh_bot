@@ -13,6 +13,7 @@ from pydantic import SecretStr
 
 from salesbot.integrations.playerok import PlayerokClient
 from salesbot.logging_setup import Redactor
+from salesbot.playerok_assets import PlayerokAssetsError
 from salesbot.telegram_transport import create_bot
 
 
@@ -76,6 +77,16 @@ def playerok_error(exc):
     name = type(exc).__name__
     code = str(getattr(exc, "error_code", "")).upper()
     status = getattr(exc, "status_code", None)
+    if isinstance(exc, PlayerokAssetsError):
+        return ConnectionCheckError(str(exc))
+    if isinstance(exc, FileNotFoundError):
+        return ConnectionCheckError(
+            "PlayerokAPI не нашёл локальный файл. Требуется исправление установки библиотеки."
+        )
+    if isinstance(exc, PermissionError):
+        return ConnectionCheckError(
+            "PlayerokAPI не может прочитать или записать локальный файл. Проверьте права сервиса."
+        )
     if (
         name == "UnauthorizedError"
         or status == 401
@@ -109,6 +120,9 @@ async def check_playerok(settings):
                 "PLAYEROK_COOKIES": "; ".join(f"{name}={value}" for name, value in cookies.items() if value)
             }
     except Exception as exc:
+        if isinstance(exc, (FileNotFoundError, PermissionError)):
+            message = playerok_error(exc)
+            raise ConnectionCheckError(f"{message} Причина: {safe_error(settings, exc)}") from None
         raise playerok_error(exc) from None
 
 
