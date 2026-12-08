@@ -1,17 +1,49 @@
+import io
 import os
 import shutil
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 from dotenv import dotenv_values
 
-from deploy.configure import configure, normalize_token, proxy_url, token_error, verify_connections
+from deploy.configure import (
+    configure,
+    normalize_token,
+    proxy_url,
+    terminal_prompt,
+    token_error,
+    verify_connections,
+)
 from salesbot.healthcheck import ConnectionCheckError
 
 ROOT = Path(__file__).resolve().parents[1]
 GIT_BASH = Path("C:/Program Files/Git/bin/bash.exe")
 BASH = str(GIT_BASH) if os.name == "nt" and GIT_BASH.exists() else shutil.which("bash")
+
+
+def test_tty_prompt_is_visible_before_waiting_for_input(monkeypatch):
+    raw = io.BytesIO()
+    output = io.TextIOWrapper(raw, encoding="utf-8", line_buffering=True)
+    label = "Ваш числовой Telegram ADMIN_ID: "
+
+    class Input(io.StringIO):
+        def readline(self):
+            # This tests real line buffering, as with /dev/tty opened using buffering=1.
+            assert raw.getvalue().decode("utf-8").endswith(label), "The prompt is still buffered"
+            return super().readline()
+
+    source = Input("123456789\n")
+
+    def open_tty(path, mode="r", **kwargs):
+        assert path == "/dev/tty"
+        return nullcontext(output if mode == "w" else source)
+
+    monkeypatch.setattr("builtins.open", open_tty)
+    assert terminal_prompt(label) == "123456789"
+    assert raw.getvalue().decode("utf-8").endswith("\n")
+    output.close()
 
 
 @pytest.mark.parametrize(

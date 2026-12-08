@@ -103,17 +103,25 @@ def proxy_url(value):
 
 def terminal_prompt(label, secret=False):
     # The installer itself may arrive over stdin (curl | sudo bash).
+    sys.stdout.flush()
+    sys.stderr.flush()
     try:
         with (
             open("/dev/tty", encoding="utf-8") as terminal_input,
             open("/dev/tty", "w", encoding="utf-8", buffering=1) as terminal_output,
         ):
             if secret:
-                return getpass.getpass(label, stream=terminal_output).strip()
-            terminal_output.write(label)
-            value = terminal_input.readline()
-            if not value:
-                raise RuntimeError("Ввод прерван")
+                value = getpass.getpass(label, stream=terminal_output)
+            else:
+                terminal_output.write(label)
+                # Line buffering does not flush a prompt without a newline.
+                terminal_output.flush()
+                value = terminal_input.readline()
+                if not value:
+                    raise RuntimeError("Ввод прерван")
+            # Keep the next prompt/error on its own line, even with terminal echo disabled.
+            terminal_output.write("\n")
+            terminal_output.flush()
             return value.strip()
     except (OSError, EOFError) as exc:
         raise RuntimeError("Нет терминала для ввода. Заполните .env и повторите установку.") from exc
