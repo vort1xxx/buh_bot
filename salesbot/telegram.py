@@ -19,6 +19,7 @@ from aiogram.types import (
 
 from salesbot.config import Settings
 from salesbot.domain import money, rub
+from salesbot.playerok_audit import audit_report
 from salesbot.reports import daily_report, period_report, top_text
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,7 @@ HELP = (
     "/fix [дата] — пошагово исправить дневные суммы\n"
     "/clear_overrides дата — убрать ручные корректировки\n"
     "/backfill начало конец — собрать до 31 дня истории\n"
+    "/audit начало конец — сверить продажи и выплаты с API\n"
     "/settings — настройки; /set ключ значение — изменить\n"
     "/export — CSV; /errors — последние ошибки\n"
     "/cancel — отменить ввод\n\n"
@@ -340,6 +342,30 @@ def build_router(service, db, settings, reschedule):
             for r in rows
         )
         await message.answer(text or "Ошибок пока нет.")
+
+    @router.message(Command("audit"))
+    async def audit(message: Message, state: FSMContext):
+        await state.clear()
+        try:
+            first, last = args(message).split()
+            start, end = parse_day(first), parse_day(last)
+            if not 0 <= (end - start).days < 31:
+                raise ValueError("Диапазон должен включать от 1 до 31 дня")
+        except ValueError as exc:
+            await message.answer(f"Ошибка: {escape(str(exc))}. Формат: /audit YYYY-MM-DD YYYY-MM-DD")
+            return
+        await message.answer(
+            "Сверяю свежую историю продаж и выплат Playerok. Это может занять несколько минут."
+        )
+        async with service.lock:
+            result, error = await service.retry(
+                "Playerok/audit", start, lambda: service.playerok.audit(start, end, service.zone)
+            )
+            if error:
+                await message.answer("Не удалось получить историю Playerok. Подробности: /errors.")
+                return
+            text = audit_report(result, db, start, end)
+        await message.answer(text)
 
     @router.message(Command("backfill"))
     async def backfill(message: Message, state: FSMContext):

@@ -43,6 +43,7 @@ def telegram(settings, db):
     p, h = AsyncMock(), AsyncMock()
     p.collect.return_value, h.collect.return_value = PlayerokDay(), HoldboostDay()
     service = AnalyticsService(settings, db, p, h, AsyncMock())
+    session.service = service
     dispatcher.include_router(build_router(service, db, settings, lambda: None))
 
     async def send(text, user_id=100, chat_type="private"):
@@ -104,3 +105,41 @@ async def test_settings_edit_and_invalid_input(telegram, db):
     assert db.setting("report_time") == "15:30"
     await send("/set duplicate_mode skip")
     assert db.setting("duplicate_mode") == "skip"
+
+
+async def test_audit_command_is_read_only_and_admin_only(telegram, db):
+    from datetime import date
+
+    from salesbot.playerok_audit import audit_history
+    from tests.conftest import transaction
+
+    send, session = telegram
+    session.service.today = lambda: date(2026, 12, 13)
+    session.service.playerok.audit.return_value = audit_history(
+        [transaction(value="1107")], date(2026, 12, 1), date(2026, 12, 13), session.service.zone
+    )
+    await send("/audit 2026-12-01 2026-12-13", user_id=999)
+    await send("/audit 2026-12-01 2026-12-13", chat_type="group")
+    session.service.playerok.audit.assert_not_awaited()
+    texts = await send("/audit 2026-12-01 2026-12-13")
+    assert "1 040.58 ₽" in texts[-1]
+    assert db.first_day() is None
+    session.service.playerok.collect.assert_not_awaited()
+
+
+async def test_audit_errors_never_present_a_zero_revenue_report(telegram):
+    from datetime import date
+
+    send, session = telegram
+    session.service.today = lambda: date(2026, 12, 13)
+    session.service.playerok.audit.side_effect = RuntimeError("network unavailable")
+    texts = await send("/audit 2026-12-01 2026-12-13")
+    assert "Не удалось получить историю" in texts[-1]
+    assert session.service.playerok.audit.await_count == 5
+
+
+async def test_audit_rejects_an_invalid_range_before_calling_api(telegram):
+    send, session = telegram
+    await send("/audit 2026-12-02 2026-12-01")
+    await send("/audit 2026-10-01 2026-12-01")
+    session.service.playerok.audit.assert_not_awaited()

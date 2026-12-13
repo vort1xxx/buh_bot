@@ -4,6 +4,7 @@ from contextvars import ContextVar
 
 from salesbot.domain import aggregate_playerok
 from salesbot.playerok_assets import ensure_playerok_ca
+from salesbot.playerok_audit import audit_history
 
 
 class PlayerokClient:
@@ -94,6 +95,14 @@ class PlayerokClient:
     async def collect_products(self, day, zone):
         async with self.lock:
             return await asyncio.to_thread(self._collect, day, zone, True)
+
+    async def audit(self, start, end, zone):
+        async with self.lock, self.batch():
+            # Always a fresh snapshot; do not borrow a scheduled report's batch.
+            def summarize():
+                return audit_history(self._transactions(), start, end, zone)
+
+            return await asyncio.to_thread(summarize)
 
     async def check_connection(self):
         async with self.lock:

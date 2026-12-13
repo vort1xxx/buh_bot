@@ -49,6 +49,15 @@ def transaction_version(tx):
     return timestamp(tx.completed_at or tx.created_at), STATUS_RANKS.get(enum_name(tx.status), 9), str(tx.id)
 
 
+def unique_transactions(transactions):
+    by_id = {}
+    for tx in transactions:
+        # A repeated page can include an older status snapshot.
+        if tx.id not in by_id or transaction_version(tx) > transaction_version(by_id[tx.id]):
+            by_id[tx.id] = tx
+    return list(by_id.values())
+
+
 @dataclass
 class Product:
     key: str
@@ -78,14 +87,9 @@ def aggregate_playerok(transactions, day: date, zone: ZoneInfo, product_lookup) 
     are merged before filtering by date or status. Sales remain revenue after
     withdrawal; WITHDRAW never adds to or subtracts from sales. Nothing is stored per order.
     """
-    by_id = {}
-    for tx in transactions:
-        # A repeated page can include an older status snapshot. Prefer the later lifecycle state.
-        if tx.id not in by_id or transaction_version(tx) > transaction_version(by_id[tx.id]):
-            by_id[tx.id] = tx
     sales = {}
     expense = ZERO
-    for tx in by_id.values():
+    for tx in unique_transactions(transactions):
         operation = enum_name(tx.operation)
         status = enum_name(tx.status)
         if operation in {"ITEM_DEFAULT_PRIORITY", "ITEM_PREMIUM_PRIORITY"}:
