@@ -1,10 +1,19 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
-from salesbot.domain import aggregate_playerok
+from salesbot.domain import (
+    PlayerokBalance,
+    aggregate_playerok,
+    confirmed_payouts,
+    money,
+    unique_transactions,
+)
 from salesbot.playerok_assets import ensure_playerok_ca
 from salesbot.playerok_audit import audit_history
+
+logger = logging.getLogger(__name__)
 
 
 class PlayerokClient:
@@ -52,11 +61,17 @@ class PlayerokClient:
             return snapshot["transactions"]
         # Full current history is intentional: later SELL records for a frozen deal
         # must retain the original day's anchor without a persistent order ledger.
+        transactions = self._read_pages()
+        if snapshot is not None:
+            snapshot["transactions"] = transactions
+        return transactions
+
+    def _read_pages(self, **filters):
         transactions = []
         cursor = None
         cursors = set()
         for _ in range(self.settings.max_pages):
-            page = self.account.get_transactions(count=24, after_cursor=cursor)
+            page = self.account.get_transactions(count=24, after_cursor=cursor, **filters)
             transactions.extend(page.transactions)
             info = page.page_info
             if not info.has_next_page:
@@ -67,8 +82,6 @@ class PlayerokClient:
             cursors.add(cursor)
         else:
             raise ValueError("Playerok: достигнут MAX_PAGES; неполные суммы не сохраняются")
-        if snapshot is not None:
-            snapshot["transactions"] = transactions
         return transactions
 
     def _collect(self, day, zone, with_products=False):
@@ -96,11 +109,51 @@ class PlayerokClient:
         async with self.lock:
             return await asyncio.to_thread(self._collect, day, zone, True)
 
-    async def audit(self, start, end, zone):
+    def _fresh_balance(self):
+        # Account.get() refreshes the profile. A saved profile may be hours old.
+        try:
+            if self.account is None:
+                account = self._connect()
+            else:
+                previous = getattr(self.account, "profile", None)
+                account = self.account.get()
+                if getattr(account, "profile", None) is previous:
+                    return None
+            balance = getattr(getattr(account, "profile", None), "balance", None)
+            value = getattr(balance, "value", None)
+            return money(value) if value is not None else None
+        except Exception as exc:
+            # An optional balance lookup must not invalidate a usable transaction history.
+            logger.warning("Playerok balance unavailable (%s)", type(exc).__name__)
+            return None
+
+    def _balance_and_payouts(self, start, end, zone):
+        balance = self._fresh_balance()
+        if balance is None:
+            return PlayerokBalance(None, None)
+        snapshot = self._batch.get()
+        if snapshot is not None and "transactions" in snapshot:
+            history = snapshot["transactions"]
+        else:
+            from playerokapi.enums import TransactionOperations
+
+            history = self._read_pages(operation=TransactionOperations.WITHDRAW)
+        withdrawals, _ = confirmed_payouts(unique_transactions(history), start, end, zone)
+        return PlayerokBalance(balance, withdrawals)
+
+    async def balance_and_payouts(self, start, end, zone):
+        async with self.lock:
+            return await asyncio.to_thread(self._balance_and_payouts, start, end, zone)
+
+    async def audit(self, start, end, zone, *, include_balance=False):
         async with self.lock, self.batch():
             # Always a fresh snapshot; do not borrow a scheduled report's batch.
             def summarize():
-                return audit_history(self._transactions(), start, end, zone)
+                current = self._fresh_balance() if include_balance else None
+                result = audit_history(self._transactions(), start, end, zone)
+                if include_balance:
+                    result.balance = PlayerokBalance(current, result.withdrawals)
+                return result
 
             return await asyncio.to_thread(summarize)
 

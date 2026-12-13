@@ -58,6 +58,35 @@ def unique_transactions(transactions):
     return list(by_id.values())
 
 
+def confirmed_payouts(transactions, start, end, zone):
+    """Total debited on withdrawals in deduplicated history, by settlement date."""
+    total, count = ZERO, 0
+    for tx in transactions:
+        if enum_name(tx.operation) != "WITHDRAW" or enum_name(tx.status) != "CONFIRMED":
+            continue
+        day = timestamp(tx.completed_at or tx.created_at).astimezone(zone).date()
+        if not start <= day <= end:
+            continue
+        count += 1
+        if getattr(tx, "value", None) is None:
+            total = None
+        elif total is not None:
+            total += abs(money(tx.value))
+    return total, count
+
+
+@dataclass(frozen=True)
+class PlayerokBalance:
+    current: Decimal | None
+    withdrawals: Decimal | None
+
+    @property
+    def revenue(self) -> Decimal | None:
+        if self.current is None or self.withdrawals is None:
+            return None
+        return self.current + self.withdrawals
+
+
 @dataclass
 class Product:
     key: str
