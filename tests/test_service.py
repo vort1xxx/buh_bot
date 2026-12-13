@@ -22,6 +22,23 @@ def make_service(settings, db, playerok=None, holdboost=None):
     return AnalyticsService(settings, db, p, h, send), p, h, send
 
 
+async def test_upgrade_preserves_overrides_and_retries_missing_history(settings, db):
+    service, playerok, _, _ = make_service(settings, db)
+    db.save_sources(DAY, PlayerokDay(Decimal("94"), 1), HoldboostDay())
+    db.override(DAY, {"revenue": "88"})
+    playerok.collect_days.return_value = {DAY: PlayerokDay()}
+    assert await service.refresh_sales() is None
+    assert not db.setting("playerok_sale_amounts")
+    playerok.collect_days.return_value = {DAY: PlayerokDay(Decimal("100"), 1)}
+    await service.refresh_sales()
+    assert db.get(DAY)["revenue"] == 8800
+    db.clear_overrides(DAY)
+    assert db.get(DAY)["revenue"] == 10000
+    playerok.collect_days.reset_mock()
+    await service.refresh_sales()
+    playerok.collect_days.assert_not_awaited()
+
+
 async def test_zero_day_is_saved_without_telegram_report(settings, db):
     service, p, h, send = make_service(settings, db)
     await service.collect(DAY, automatic=True)

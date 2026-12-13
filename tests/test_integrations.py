@@ -63,8 +63,8 @@ async def test_sales_revenue_and_profit_remain_after_withdrawal(settings, db, wi
     holdboost.collect.return_value = HoldboostDay()
     await service.collect(end, force=True)
 
-    assert db.get(DAY)["revenue"] == 94000
-    assert db.get(DAY)["net_profit"] == 90500
+    assert db.get(DAY)["revenue"] == 100000
+    assert db.get(DAY)["net_profit"] == 96500
     assert db.get(DAY)["operation_count"] == 1
     assert db.get(end)["revenue"] == 0
     assert db.get(end)["net_profit"] == 0
@@ -166,7 +166,7 @@ async def test_playerok_real_method_signatures_and_page_iteration(settings):
     client = PlayerokClient(settings, Account)
     result = await client.collect(DAY, ZONE)
     assert result.operation_count == 1
-    assert result.revenue == Decimal("94.00")
+    assert result.revenue == Decimal("100.00")
     assert client.account.calls == [None, "next"]
 
 

@@ -8,7 +8,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.methods import AnswerCallbackQuery
 from aiogram.types import Chat, Message, MessageEntity, Update, User
 
-from salesbot.domain import HoldboostDay, PlayerokBalance, PlayerokDay
+from salesbot.domain import HoldboostDay, PlayerokDay
 from salesbot.service import AnalyticsService
 from salesbot.telegram import build_router
 
@@ -121,7 +121,7 @@ async def test_audit_command_is_read_only_and_admin_only(telegram, db):
     await send("/audit 2026-12-01 2026-12-13", chat_type="group")
     session.service.playerok.audit.assert_not_awaited()
     texts = await send("/audit 2026-12-01 2026-12-13")
-    assert "1 040.58 ₽" in texts[-1]
+    assert "1 107.00 ₽" in texts[-1]
     assert db.first_day() is None
     session.service.playerok.collect.assert_not_awaited()
 
@@ -142,48 +142,22 @@ async def test_audit_rejects_an_invalid_range_before_calling_api(telegram):
     session.service.playerok.audit.assert_not_awaited()
 
 
-async def test_current_stats_add_payouts_to_balance_without_fee_and_preserve_daily_sales(telegram, db):
-    send, session = telegram
-    start, end = date(2026, 12, 1), date(2026, 12, 13)
-    session.service.today = lambda: end
-    db.save_sources(start, PlayerokDay(Decimal("940"), 1, Decimal("10")), HoldboostDay(Decimal("50")))
-    db.add_expense(start, "реклама", "15.25")
-    lookup = session.service.playerok.balance_and_payouts
-    lookup.return_value = PlayerokBalance(Decimal("3000.25"), Decimal("500"))
-    text = (await send("/all"))[-1]
-    lookup.assert_awaited_once_with(start, end, session.service.zone)
-    assert "Выручка: 3 500.25 ₽" in text
-    assert "Прибыль: 3 425.00 ₽" in text
-    assert "6%" not in text
-    assert text.count("Выручка") == 1
-    assert db.get(start)["revenue"] == 94000
-    assert db.get(start)["net_profit"] == 86475
-    await send("/yesterday")
-    assert lookup.await_count == 1
-    lookup.side_effect = RuntimeError("unavailable")
-    fallback = (await send("/all"))[-1]
-    assert "Не удалось получить остаток" in fallback
-    assert "Выручка: нет данных" in fallback
-    assert "Прибыль: нет данных" in fallback
-
-
-async def test_week_and_backfill_use_balance_only_for_summaries_ending_today(telegram):
+async def test_sales_repriced_without_changing_expenses(telegram, db):
     send, session = telegram
     service = session.service
+    day = date(2026, 12, 12)
     service.today = lambda: date(2026, 12, 13)
-    service.playerok.collect.return_value = PlayerokDay(Decimal("94"), 1)
-    lookup = service.playerok.balance_and_payouts
-    lookup.return_value = PlayerokBalance(Decimal("0"), Decimal("100"))
-
-    historical = (await send("/backfill 2026-12-11 2026-12-12"))[-1]
-    assert "Выручка (−6%): 188.00 ₽" in historical
-    lookup.assert_not_awaited()
-    current = (await send("/backfill 2026-12-12 2026-12-13"))[-1]
-    assert "Выручка: 100.00 ₽" in current
-    lookup.assert_awaited_once_with(date(2026, 12, 12), service.today(), service.zone)
-    week = (await send("/week"))[-1]
-    assert "Прибыль: 100.00 ₽" in week
-    lookup.assert_awaited_with(date(2026, 12, 7), service.today(), service.zone)
-    today = (await send("/today"))[-1]
-    assert "Итоговая выручка (−6%): <b>94.00 ₽" in today
-    assert lookup.await_count == 2
+    db.save_sources(day, PlayerokDay(Decimal("940"), 1, Decimal("10")), HoldboostDay(Decimal("50")))
+    db.add_expense(day, "реклама", "15.25")
+    db.mark_notified(day)
+    service.playerok.collect_days.return_value = {
+        day: PlayerokDay(Decimal("1000"), 1),
+        service.today(): PlayerokDay(),
+    }
+    text = (await send("/all"))[-1]
+    assert "Выручка: 1 000.00 ₽" in text
+    assert "Прибыль: 924.75 ₽" in text
+    assert db.get(day)["notified_at"]
+    assert db.get(day)["revenue"] == 100000
+    service.playerok.collect_days.return_value[day] = PlayerokDay(refund_count=1)
+    assert "Прибыль: -75.25 ₽" in (await send("/all"))[-1]

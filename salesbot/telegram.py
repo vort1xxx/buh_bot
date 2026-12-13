@@ -18,7 +18,7 @@ from aiogram.types import (
 )
 
 from salesbot.config import Settings
-from salesbot.domain import PlayerokBalance, money, rub
+from salesbot.domain import money, rub
 from salesbot.playerok_audit import audit_report
 from salesbot.reports import daily_report, period_report, top_text
 
@@ -71,7 +71,7 @@ class Entry(StatesGroup):
 
 FIELDS = [
     ("playerok_expense", "Расходы Playerok на продвижение, ₽"),
-    ("revenue", "Итоговая выручка Playerok ПОСЛЕ комиссии 6%, ₽ (может быть отрицательной)"),
+    ("revenue", "Сумма продаж Playerok без возвратов, ₽ (может быть отрицательной)"),
     ("operation_count", "Количество учтённых операций (целое число)"),
     ("holdboost_expense", "Расходы HoldBoost, ₽"),
     ("extra_adjustment", "Дополнительные расходы, ₽, сверх уже добавленных через /add_expense"),
@@ -95,8 +95,7 @@ HELP = (
     "/export — CSV; /errors — последние ошибки\n"
     "/cancel — отменить ввод\n\n"
     "Даты: YYYY-MM-DD. Неделя и месяц — последние 7 и 30 календарных дней, включая сегодня. "
-    "В сводках по сегодня выручка равна остатку Playerok плюс выплаты за период без вычета 6%. "
-    "Остаток может включать деньги за прошлые периоды. "
+    "Выручка — сумма продаж по данным Playerok без возвратов и повторного вычета комиссии. "
     "«Всё время» означает собранную историю. Сегодняшний отчёт предварительный. "
     "Для нового сбора используйте /report."
 )
@@ -128,22 +127,17 @@ def build_router(service, db, settings, reschedule):
             return db.first_day() or today, today
         raise ValueError("Неизвестный период")
 
-    async def show_summary(message, start, end):
-        balance = None
-        if end == service.today():
-            try:
-                balance = await service.playerok.balance_and_payouts(start, end, service.zone)
-            except Exception as exc:
-                logger.warning("Playerok balance summary unavailable (%s)", type(exc).__name__)
-                balance = PlayerokBalance(None, None)
-        await message.answer(period_report(db, start, end, balance=balance))
-
     async def show_period(message, period):
         start, end = bounds(period)
         if period in {"today", "yesterday"}:
             await message.answer(daily_report(db, start))
         else:
-            await show_summary(message, start, end)
+            if await service.refresh_period(start, end):
+                await message.answer(period_report(db, start, end))
+            else:
+                await message.answer(
+                    "Не удалось обновить историю продаж. Повторите запрос или проверьте /errors."
+                )
 
     async def question(message, state):
         data = await state.get_data()
@@ -376,9 +370,7 @@ def build_router(service, db, settings, reschedule):
             result, error = await service.retry(
                 "Playerok/audit",
                 start,
-                lambda: service.playerok.audit(
-                    start, end, service.zone, include_balance=end == service.today()
-                ),
+                lambda: service.playerok.audit(start, end, service.zone),
             )
             if error:
                 await message.answer("Не удалось получить историю Playerok. Подробности: /errors.")
@@ -406,7 +398,7 @@ def build_router(service, db, settings, reschedule):
                         )
                         return
                     day += timedelta(days=1)
-                await show_summary(message, start, end)
+            await message.answer(period_report(db, start, end))
         except ValueError as exc:
             await message.answer(f"Ошибка: {escape(str(exc))}. Формат: /backfill YYYY-MM-DD YYYY-MM-DD")
 

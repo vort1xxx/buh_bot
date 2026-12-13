@@ -6,9 +6,8 @@ from decimal import Decimal
 
 from salesbot.domain import (
     ZERO,
-    PlayerokBalance,
     PlayerokDay,
-    aggregate_playerok,
+    aggregate_playerok_days,
     cents,
     confirmed_payouts,
     enum_name,
@@ -25,16 +24,12 @@ class PlayerokAudit:
     withdrawal_count: int
     first_sale: date | None
     last_sale: date | None
-    balance: PlayerokBalance | None = None
 
 
 def audit_history(transactions, start, end, zone):
     transactions = unique_transactions(transactions)
-    days = {}
-    day = start
-    while day <= end:
-        days[day] = aggregate_playerok(transactions, day, zone, None)
-        day += timedelta(days=1)
+    dates = (start + timedelta(days=i) for i in range((end - start).days + 1))
+    days = aggregate_playerok_days(transactions, dates, zone)
     sale_dates = [
         timestamp(tx.created_at).astimezone(zone).date()
         for tx in transactions
@@ -44,25 +39,6 @@ def audit_history(transactions, start, end, zone):
     return PlayerokAudit(
         days, withdrawals, count, min(sale_dates, default=None), max(sale_dates, default=None)
     )
-
-
-def payout_report(audit):
-    payout = amount(cents(audit.withdrawals) if audit.withdrawals is not None else None)
-    lines = [f"Подтверждённые выплаты ({audit.withdrawal_count}) — {payout}"]
-    if audit.balance is not None:
-        if audit.balance.current is None:
-            lines.append("Остаток на Playerok недоступен.")
-        else:
-            lines.append(f"Остаток на Playerok — {amount(cents(audit.balance.current))}")
-            revenue = audit.balance.revenue
-            if revenue is None:
-                lines.append("Нет суммы выплат для расчёта выручки по остатку.")
-            else:
-                lines.append(f"<b>Выручка: {amount(cents(revenue))}</b> (остаток + списанные выплаты)")
-    lines.append(
-        "Выплаты учтены по дате завершения или, если её нет, создания. Взята вся сумма списания до комиссии."
-    )
-    return "\n".join(lines)
 
 
 def audit_report(audit, db, start, end):
@@ -79,13 +55,15 @@ def audit_report(audit, db, start, end):
             manual.append(day)
         if row["revenue"] != cents(fresh.revenue) or row["operation_count"] != fresh.operation_count:
             different.append(day)
+    payout = amount(cents(audit.withdrawals) if audit.withdrawals is not None else None)
     text = (
         f"<b>🔎 Сверка Playerok {start:%d.%m.%Y} — {end:%d.%m.%Y}</b>\n"
-        f"{payout_report(audit)}\n\n"
-        f"Продажи по свежей истории API (−6%): {amount(api_revenue)}\n"
+        f"<b>Выручка по сделкам Playerok: {amount(api_revenue)}</b>\n"
         f"Учтено продаж: {sum(day.operation_count for day in audit.days.values())}\n"
-        f"Продажи в сохранённых днях (−6%): {amount(saved)}\n"
+        f"Продажи в сохранённых днях: {amount(saved)}\n"
         f"Разница API − сохранённое: {amount(api_revenue - saved)}\n\n"
+        f"Подтверждённые выплаты ({audit.withdrawal_count}) — {payout}. "
+        "Выплаты и остаток не меняют выручку.\n"
     )
     if audit.first_sale is not None:
         text += f"Даты продаж, доступных в API: {audit.first_sale:%d.%m.%Y} — {audit.last_sale:%d.%m.%Y}.\n"

@@ -211,6 +211,27 @@ class Database:
         value = self.conn.execute("SELECT MIN(day) FROM daily_stats").fetchone()[0]
         return date.fromisoformat(value) if value else None
 
+    def saved_sales_counts(self):
+        return {
+            date.fromisoformat(row[0]): row[1]
+            for row in self.conn.execute(
+                "SELECT day,operation_count FROM daily_stats WHERE revenue IS NOT NULL"
+            )
+        }
+
+    def update_sales(self, days):
+        """Replace only API sales. Preserve expenses, overrides and delivery state."""
+        with self.conn:
+            for day, sales in days.items():
+                revenue, count = cents(sales.revenue), sales.operation_count
+                updated = self.conn.execute(
+                    """UPDATE daily_stats SET revenue=?, operation_count=?
+                    WHERE day=? AND revenue IS NOT NULL AND (revenue != ? OR operation_count != ?)""",
+                    (revenue, count, str(day), revenue, count),
+                )
+                if updated.rowcount:
+                    self._recalculate(day)
+
     def override(self, day, values):
         if not values or not values.keys() <= OVERRIDE_FIELDS:
             raise ValueError("Неизвестное поле корректировки")

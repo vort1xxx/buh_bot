@@ -1,7 +1,7 @@
 from datetime import date, timedelta
 from html import escape
 
-from salesbot.domain import ZERO, PlayerokBalance, cents, rub
+from salesbot.domain import ZERO, cents, rub
 
 
 def amount(value):
@@ -25,7 +25,7 @@ def daily_report(db, day):
     labels = {"ok": "собран", "manual": "с ручными корректировками", "partial": "неполные данные"}
     text = (
         f"<b>📊 Отчёт за {day:%d.%m.%Y}</b>\n"
-        f"Итоговая выручка (−6%): <b>{amount(row['revenue'])}</b>\n"
+        f"Итоговая выручка: <b>{amount(row['revenue'])}</b>\n"
         f"Учтено операций: {count}\n\n"
         f"Продвижение Playerok: {amount(row['playerok_expense'])}\n"
         f"HoldBoost: {amount(row['holdboost_expense'])}\n"
@@ -45,7 +45,7 @@ def daily_report(db, day):
     return text
 
 
-def period_report(db, start: date, end: date, *, balance: PlayerokBalance | None = None):
+def period_report(db, start: date, end: date):
     rows = db.rows(start, end)
     if not rows:
         return "За выбранный период ещё нет записей."
@@ -64,23 +64,9 @@ def period_report(db, start: date, end: date, *, balance: PlayerokBalance | None
             totals[key] = sum(row[key] for row in rows)
         else:
             totals[key] = cents(sum((rub(row[key]) for row in rows), ZERO))
-    # Use the current balance once per summary, never once per saved day.
-    label = "Выручка (−6%)"
-    warning = ""
-    if balance is not None:
-        label = "Выручка"
-        revenue = balance.revenue
-        totals["revenue"] = cents(revenue) if revenue is not None else None
-        expenses = [totals[key] for key in ("playerok_expense", "holdboost_expense", "extra_expense")]
-        totals["net_profit"] = (
-            totals["revenue"] - sum(expenses) if revenue is not None and None not in expenses else None
-        )
-        if revenue is None:
-            warning = "⚠️ Не удалось получить остаток или сумму выплат Playerok. Повторите запрос.\n"
     return (
         f"<b>📈 {start:%d.%m.%Y} — {end:%d.%m.%Y}</b>\n"
-        f"{warning}"
-        f"{label}: {amount(totals['revenue'])}\n"
+        f"Выручка: {amount(totals['revenue'])}\n"
         f"Операций: {totals['operation_count'] if totals['operation_count'] is not None else 'нет данных'}\n"
         f"Playerok: {amount(totals['playerok_expense'])}\n"
         f"HoldBoost: {amount(totals['holdboost_expense'])}\n"

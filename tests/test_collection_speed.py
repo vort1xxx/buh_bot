@@ -45,7 +45,7 @@ async def test_playerok_week_uses_one_history_snapshot_and_no_product_requests(s
         rows = [await client.collect(DAY + timedelta(days=i), ZONE) for i in range(7)]
     assert client.account.requests == 1
     assert client.account.deals == 0
-    assert rows[0].revenue == Decimal("94")
+    assert rows[0].revenue == Decimal("100")
     assert rows[0].products is None
     await client.collect(DAY, ZONE)
     assert client.account.requests == 2  # A later /refresh does not reuse stale orders.
@@ -69,8 +69,8 @@ async def test_an_independent_report_does_not_borrow_another_tasks_snapshot(sett
         gate.set()
         fresh = await manual
         same_batch = await client.collect(DAY, ZONE)
-    assert first.revenue == same_batch.revenue == Decimal("94")
-    assert fresh.revenue == Decimal("188")
+    assert first.revenue == same_batch.revenue == Decimal("100")
+    assert fresh.revenue == Decimal("200")
     assert client.account.requests == 2
 
 

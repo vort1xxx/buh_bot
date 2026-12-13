@@ -45,6 +45,50 @@ class AnalyticsService:
     def today(self):
         return datetime.now(self.zone).date()
 
+    async def refresh_sales(self, requested=()):
+        """Reprice saved days once on upgrade, then check the selected dates for refunds."""
+        async with self.lock:
+            saved = self.db.saved_sales_counts()
+            upgrade = not self.db.setting("playerok_sale_amounts")
+            days = set(requested)
+            if upgrade:
+                days.update(saved)
+            results = {}
+            if days:
+
+                async def read():
+                    snapshots = await self.playerok.collect_days(days, self.zone)
+                    for day in days:
+                        stats = snapshots[day]
+                        if saved.get(day) and not (stats.operation_count or stats.refund_count):
+                            raise ValueError(f"В истории Playerok исчезли все сделки за {day}")
+                    return snapshots
+
+                results, error = await self.retry("Playerok/sales", min(days), read)
+                if error:
+                    return None
+                self.db.update_sales({day: results[day] for day in days if day in saved})
+            if upgrade:
+                self.db.set_setting("playerok_sale_amounts", True)
+            return results
+
+    async def refresh_period(self, start, end):
+        days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+        async with self.batch():
+            snapshots = await self.refresh_sales(days)
+            if snapshots is None:
+                return False
+            today = self.today()
+            for day in days:
+                stats = snapshots[day]
+                row = self.db.get(day)
+                missing = not row or row["playerok_status"] != "ok"
+                if day == today or ((stats.operation_count or stats.expense) and missing):
+                    refreshed = await self.collect(day, force=True)
+                    if refreshed["last_error"]:
+                        return False
+            return True
+
     async def retry(self, source, day, action):
         last = None
         for attempt in range(1, self.settings.retry_attempts + 1):
@@ -79,7 +123,7 @@ class AnalyticsService:
                 await self.notify(
                     f"⚠️ Не удалось обновить {day} после {self.settings.retry_attempts} попыток.\n{details}\n\n"
                     f"Введите данные вручную: /fix {day}\n"
-                    "Форма запросит расходы Playerok, выручку уже после комиссии, число операций, "
+                    "Форма запросит расходы Playerok, сумму продаж без возвратов, число операций, "
                     "расходы HoldBoost и прочие расходы. Известные суммы можно оставить.",
                     admin=True,
                 )
@@ -107,6 +151,12 @@ class AnalyticsService:
     async def startup(self, now=None):
         """Bootstrap the previous seven complete calendar days once, including before noon."""
         now = (now or datetime.now(self.zone)).astimezone(self.zone)
+        if await self.refresh_sales() is None:
+            await self.notify(
+                "⚠️ Не удалось пересчитать прежние продажи Playerok. Старые суммы сохранены. "
+                "Повторите через /all. Подробности в /errors.",
+                admin=True,
+            )
         if self.db.setting("startup_history") is None:
             start = now.date() - timedelta(days=7)
             end = now.date() - timedelta(days=1)

@@ -15,7 +15,7 @@ def aggregate(items, day=DAY):
     return aggregate_playerok(items, day, ZONE, lambda deal: ("p1", "Товар"))
 
 
-def test_commission_rounded_per_sale_and_negative_preserved():
+def test_seller_amount_unmodified_and_negative_preserved():
     result = aggregate(
         [
             transaction("1", "1", value="0.09"),
@@ -23,7 +23,7 @@ def test_commission_rounded_per_sale_and_negative_preserved():
             transaction("3", "3", value="-100"),
         ]
     )
-    assert result.revenue == Decimal("-93.84")
+    assert result.revenue == Decimal("-99.82")
     assert result.operation_count == 3
 
 
@@ -39,7 +39,7 @@ def test_only_allowed_sale_statuses_and_promotion_not_withdrawals():
         transaction("pf", operation="ITEM_PREMIUM_PRIORITY", status="FAILED", value="50"),
     ]
     result = aggregate(items)
-    assert result.revenue == Decimal("282.00")
+    assert result.revenue == Decimal("300.00")
     assert result.operation_count == 3
     assert result.expense == Decimal("50.00")
 
@@ -50,7 +50,7 @@ def test_same_transaction_status_snapshots_in_either_order():
     for items in ([pending, frozen], [frozen, pending]):
         result = aggregate(items)
         assert result.operation_count == 1
-        assert result.revenue == Decimal("84.60")
+        assert result.revenue == Decimal("90.00")
 
 
 def test_same_deal_new_transaction_next_day_remains_on_original_day():

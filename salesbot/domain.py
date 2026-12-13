@@ -58,6 +58,18 @@ def unique_transactions(transactions):
     return list(by_id.values())
 
 
+def sale_groups(transactions):
+    """Group deduplicated SELL records so a status change never creates another sale."""
+    sales = {}
+    for tx in transactions:
+        if enum_name(tx.operation) != "SELL":
+            continue
+        deal_id = getattr(getattr(tx, "props", None), "deal_id", None)
+        key = f"deal:{deal_id}" if deal_id else f"tx:{tx.id}"
+        sales.setdefault(key, []).append(tx)
+    return sales.values()
+
+
 def confirmed_payouts(transactions, start, end, zone):
     """Total debited on withdrawals in deduplicated history, by settlement date."""
     total, count = ZERO, 0
@@ -75,18 +87,6 @@ def confirmed_payouts(transactions, start, end, zone):
     return total, count
 
 
-@dataclass(frozen=True)
-class PlayerokBalance:
-    current: Decimal | None
-    withdrawals: Decimal | None
-
-    @property
-    def revenue(self) -> Decimal | None:
-        if self.current is None or self.withdrawals is None:
-            return None
-        return self.current + self.withdrawals
-
-
 @dataclass
 class Product:
     key: str
@@ -101,6 +101,8 @@ class PlayerokDay:
     operation_count: int = 0
     expense: Decimal = ZERO
     products: list[Product] | None = field(default_factory=list)
+    # Distinguish an explicit refund from an unexpectedly missing API history.
+    refund_count: int = 0
 
 
 @dataclass
@@ -109,44 +111,48 @@ class HoldboostDay:
     completed_count: int = 0
 
 
-def aggregate_playerok(transactions, day: date, zone: ZoneInfo, product_lookup) -> PlayerokDay:
-    """Rebuild from the full transaction snapshot; the first SELL date anchors a deal.
-
-    All snapshots of one transaction, then all transactions of one logical deal,
-    are merged before filtering by date or status. Sales remain revenue after
-    withdrawal; WITHDRAW never adds to or subtracts from sales. Nothing is stored per order.
-    """
-    sales = {}
-    expense = ZERO
-    for tx in unique_transactions(transactions):
-        operation = enum_name(tx.operation)
-        status = enum_name(tx.status)
-        if operation in {"ITEM_DEFAULT_PRIORITY", "ITEM_PREMIUM_PRIORITY"}:
-            if timestamp(tx.created_at).astimezone(zone).date() == day and status == "CONFIRMED":
-                expense += abs(money(tx.value))
-        if operation != "SELL":
+def aggregate_playerok_days(
+    transactions, days, zone: ZoneInfo, product_lookup=None
+) -> dict[date, PlayerokDay]:
+    """Assign one final seller amount per deal to the day of its first SELL."""
+    results = {day: PlayerokDay(products=None) for day in days}
+    transactions = unique_transactions(transactions)
+    for tx in transactions:
+        if enum_name(tx.operation) not in {"ITEM_DEFAULT_PRIORITY", "ITEM_PREMIUM_PRIORITY"}:
             continue
-        deal_id = getattr(getattr(tx, "props", None), "deal_id", None)
-        key = f"deal:{deal_id}" if deal_id else f"tx:{tx.id}"
-        sales.setdefault(key, []).append(tx)
-    result = PlayerokDay(expense=money(expense))
+        day = timestamp(tx.created_at).astimezone(zone).date()
+        if day in results and enum_name(tx.status) == "CONFIRMED":
+            results[day].expense += abs(money(tx.value))
+
     products = {}
-    for group in sales.values():
-        anchor = min(timestamp(tx.created_at) for tx in group)
-        if anchor.astimezone(zone).date() != day:
+    for group in sale_groups(transactions):
+        day = min(timestamp(tx.created_at) for tx in group).astimezone(zone).date()
+        if day not in results:
             continue
         current = max(group, key=transaction_version)
-        if enum_name(current.status) not in ALLOWED_STATUSES:
+        status = enum_name(current.status)
+        if status == "ROLLED_BACK":
+            results[day].refund_count += 1
+        if status not in ALLOWED_STATUSES:
             continue
-        # value is the seller transaction amount. Withdrawal fee is rounded per sale.
-        net = money(money(current.value) * Decimal("0.94"))
-        result.revenue += net
+        # The seller amount in Playerok is final. A payout never changes this sale.
+        value = money(current.value)
+        result = results[day]
+        result.revenue += value
         result.operation_count += 1
-        deal_id = getattr(getattr(current, "props", None), "deal_id", None)
         if product_lookup is not None:
+            deal_id = getattr(getattr(current, "props", None), "deal_id", None)
             key, name = product_lookup(deal_id) if deal_id else ("unknown", "Товар не указан API")
-            product = products.setdefault(str(key), Product(str(key), str(name)[:180]))
+            by_key = products.setdefault(day, {})
+            product = by_key.setdefault(str(key), Product(str(key), str(name)[:180]))
             product.count += 1
-            product.revenue += net
-    result.products = list(products.values()) if product_lookup is not None else None
-    return result
+            product.revenue += value
+
+    if product_lookup is not None:
+        for day, result in results.items():
+            result.products = list(products.get(day, {}).values())
+    return results
+
+
+def aggregate_playerok(transactions, day: date, zone: ZoneInfo, product_lookup) -> PlayerokDay:
+    return aggregate_playerok_days(transactions, [day], zone, product_lookup)[day]
