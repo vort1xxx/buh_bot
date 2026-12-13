@@ -75,7 +75,8 @@ def aggregate_playerok(transactions, day: date, zone: ZoneInfo, product_lookup) 
     """Rebuild from the full transaction snapshot; the first SELL date anchors a deal.
 
     All snapshots of one transaction, then all transactions of one logical deal,
-    are merged before filtering by date or status. Nothing is stored per order.
+    are merged before filtering by date or status. Sales remain revenue after
+    withdrawal; WITHDRAW never adds to or subtracts from sales. Nothing is stored per order.
     """
     by_id = {}
     for tx in transactions:

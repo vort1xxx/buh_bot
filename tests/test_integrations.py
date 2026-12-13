@@ -1,17 +1,74 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 
+from salesbot.domain import HoldboostDay
 from salesbot.integrations.holdboost import HoldboostClient
 from salesbot.integrations.playerok import PlayerokClient
+from salesbot.reports import period_report
+from salesbot.service import AnalyticsService
 from tests.conftest import transaction
 
 DAY = date(2026, 12, 5)
 ZONE = ZoneInfo("Etc/GMT-2")
+
+
+@pytest.mark.parametrize("withdrawn_value", ["940", "-940"])
+async def test_sales_revenue_and_profit_remain_after_withdrawal(settings, db, withdrawn_value):
+    class Account:
+        withdrawn = False
+
+        def __init__(self, **kwargs):
+            pass
+
+        def get(self):
+            return self
+
+        def get_transactions(self, count=24, after_cursor=None):
+            if after_cursor is None:
+                items = [
+                    transaction(value="1000"),
+                    transaction("promotion", operation="ITEM_PREMIUM_PRIORITY", value="-10"),
+                ]
+            else:
+                assert after_cursor == "withdrawal-page"
+                items = [
+                    transaction(
+                        "withdrawal",
+                        deal=None,
+                        operation="WITHDRAW",
+                        value=withdrawn_value,
+                        created="2026-12-06T08:00:00Z",
+                        completed="2026-12-06T09:00:00Z",
+                    )
+                ]
+            has_next = self.withdrawn and after_cursor is None
+            return NS(transactions=items, page_info=NS(has_next_page=has_next, end_cursor="withdrawal-page"))
+
+    playerok = PlayerokClient(settings, Account)
+    holdboost = AsyncMock()
+    holdboost.collect.return_value = HoldboostDay(Decimal("20"), 1)
+    service = AnalyticsService(settings, db, playerok, holdboost, AsyncMock())
+    db.add_expense(DAY, "реклама", "5", "")
+    await service.collect(DAY)
+    end = DAY + timedelta(days=1)
+    before_withdrawal = period_report(db, DAY, end)
+    playerok.account.withdrawn = True
+    await service.collect(DAY, force=True)
+    holdboost.collect.return_value = HoldboostDay()
+    await service.collect(end, force=True)
+
+    assert db.get(DAY)["revenue"] == 94000
+    assert db.get(DAY)["net_profit"] == 90500
+    assert db.get(DAY)["operation_count"] == 1
+    assert db.get(end)["revenue"] == 0
+    assert db.get(end)["net_profit"] == 0
+    assert period_report(db, DAY, end) == before_withdrawal
 
 
 async def test_holdboost_pagination_deduplication_and_decimal_json(settings):

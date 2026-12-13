@@ -64,8 +64,6 @@ def period_report(db, start: date, end: date):
             totals[key] = sum(row[key] for row in rows)
         else:
             totals[key] = cents(sum((rub(row[key]) for row in rows), ZERO))
-    gaps = (end - start).days + 1 - len(rows)
-    partial = sum(row["sync_status"] == "partial" for row in rows)
     return (
         f"<b>📈 {start:%d.%m.%Y} — {end:%d.%m.%Y}</b>\n"
         f"Выручка (−6%): {amount(totals['revenue'])}\n"
@@ -73,7 +71,5 @@ def period_report(db, start: date, end: date):
         f"Playerok: {amount(totals['playerok_expense'])}\n"
         f"HoldBoost: {amount(totals['holdboost_expense'])}\n"
         f"Прочие расходы: {amount(totals['extra_expense'])}\n"
-        f"<b>Прибыль: {amount(totals['net_profit'])}</b>\n"
-        f"Записано дней: {len(rows)}; неполных: {partial}; без записи: {gaps}.\n"
-        "Суммы относятся к собранной истории. /backfill — загрузка прошлых дат."
+        f"<b>Прибыль: {amount(totals['net_profit'])}</b>"
     )
