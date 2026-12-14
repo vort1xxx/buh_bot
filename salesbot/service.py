@@ -82,8 +82,10 @@ class AnalyticsService:
             for day in days:
                 stats = snapshots[day]
                 row = self.db.get(day)
-                missing = not row or row["playerok_status"] != "ok"
-                if day == today or ((stats.operation_count or stats.expense) and missing):
+                missing = not row or row["playerok_status"] != "ok" or row["holdboost_status"] != "ok"
+                # Yesterday may still be an intraday snapshot until the scheduled run.
+                recent = day in {today, today - timedelta(days=1)}
+                if recent or ((stats.operation_count or stats.expense) and missing):
                     refreshed = await self.collect(day, force=True)
                     if refreshed["last_error"]:
                         return False

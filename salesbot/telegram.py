@@ -130,13 +130,15 @@ def build_router(service, db, settings, reschedule):
     async def show_period(message, period):
         start, end = bounds(period)
         if period in {"today", "yesterday"}:
+            if period == "yesterday":
+                await service.collect(start, force=True)
             await message.answer(daily_report(db, start))
         else:
             if await service.refresh_period(start, end):
                 await message.answer(period_report(db, start, end))
             else:
                 await message.answer(
-                    "Не удалось обновить историю продаж. Повторите запрос или проверьте /errors."
+                    "Не удалось обновить данные Playerok или HoldBoost. Повторите запрос или проверьте /errors."
                 )
 
     async def question(message, state):

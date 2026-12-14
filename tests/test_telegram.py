@@ -145,12 +145,13 @@ async def test_audit_rejects_an_invalid_range_before_calling_api(telegram):
 async def test_sales_repriced_without_changing_expenses(telegram, db):
     send, session = telegram
     service = session.service
-    day = date(2026, 12, 12)
+    day = date(2026, 12, 11)
     service.today = lambda: date(2026, 12, 13)
     db.save_sources(day, PlayerokDay(Decimal("940"), 1, Decimal("10")), HoldboostDay(Decimal("50")))
     db.add_expense(day, "реклама", "15.25")
     db.mark_notified(day)
     service.playerok.collect_days.return_value = {
+        date(2026, 12, 12): PlayerokDay(),
         day: PlayerokDay(Decimal("1000"), 1),
         service.today(): PlayerokDay(),
     }
@@ -161,3 +162,22 @@ async def test_sales_repriced_without_changing_expenses(telegram, db):
     assert db.get(day)["revenue"] == 100000
     service.playerok.collect_days.return_value[day] = PlayerokDay(refund_count=1)
     assert "Прибыль: -75.25 ₽" in (await send("/all"))[-1]
+
+
+@pytest.mark.parametrize("command", ["/yesterday", "/all"])
+async def test_yesterday_refreshes_late_holdboost_orders_even_without_sales(telegram, db, command):
+    send, session = telegram
+    service = session.service
+    yesterday, today = date(2026, 12, 13), date(2026, 12, 14)
+    service.today = lambda: today
+    db.set_setting("duplicate_mode", "skip")
+    db.save_sources(yesterday, PlayerokDay(), HoldboostDay())
+    service.playerok.collect_days.return_value = {yesterday: PlayerokDay(), today: PlayerokDay()}
+    service.holdboost.collect.side_effect = lambda day, zone: (
+        HoldboostDay(Decimal("125.50"), 2) if day == yesterday else HoldboostDay()
+    )
+    text = (await send(command))[-1]
+    assert "HoldBoost: 125.50 ₽" in text
+    assert db.get(yesterday)["holdboost_completed"] == 2
+    assert db.get(yesterday)["net_profit"] == -12550
+    assert db.get(yesterday)["notified_at"] is None
