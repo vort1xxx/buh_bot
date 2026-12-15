@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery
-from aiogram.types import Chat, Message, MessageEntity, Update, User
+from aiogram.methods import AnswerCallbackQuery, SendDocument
+from aiogram.types import CallbackQuery, Chat, Message, MessageEntity, Update, User
 
 from salesbot.domain import HoldboostDay, PlayerokDay
 from salesbot.service import AnalyticsService
@@ -63,6 +63,22 @@ def telegram(settings, db):
         await dispatcher.feed_update(bot, Update(update_id=len(session.calls) + 1, message=message))
         return [getattr(call, "text", "") for call in session.calls]
 
+    async def click(data, user_id=100, chat_type="private"):
+        menu_message = Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            chat=Chat(id=100, type=chat_type),
+        )
+        query = CallbackQuery(
+            id="settings-callback",
+            from_user=User(id=user_id, is_bot=False, first_name="Test"),
+            chat_instance="settings-test",
+            message=menu_message,
+            data=data,
+        )
+        await dispatcher.feed_update(bot, Update(update_id=len(session.calls) + 1, callback_query=query))
+
+    session.click = click
     return send, session
 
 
@@ -215,3 +231,32 @@ async def test_unavailable_balance_does_not_display_zero(telegram):
     text = (await send("/balance"))[-1]
     assert "Не удалось получить баланс" in text
     assert "₽" not in text
+
+
+async def test_csv_export_is_in_settings_not_in_the_main_menu(telegram, db):
+    send, session = telegram
+    await send("/start")
+    assert all(
+        button.text != "📤 Экспорт"
+        for row in session.calls[-1].reply_markup.keyboard
+        for button in row
+    )
+
+    await send("⚙️ Настройки")
+    menu = session.calls[-1].reply_markup.inline_keyboard
+    export = next(button for row in menu for button in row if button.text == "📤 Экспорт")
+
+    await session.click(export.callback_data, user_id=999)
+    await session.click(export.callback_data, chat_type="group")
+    assert not any(isinstance(call, SendDocument) for call in session.calls)
+
+    await session.click(export.callback_data)
+    ack, document = session.calls[-2:]
+    assert isinstance(ack, AnswerCallbackQuery)
+    assert isinstance(document, SendDocument)
+    assert document.document.filename == "daily-analytics.csv"
+    assert document.document.data == db.export()
+
+    await send("/export")
+    assert isinstance(session.calls[-1], SendDocument)
+    assert session.calls[-1].document.data == db.export()
