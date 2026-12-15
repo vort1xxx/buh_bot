@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -88,19 +88,10 @@ def confirmed_payouts(transactions, start, end, zone):
 
 
 @dataclass
-class Product:
-    key: str
-    name: str
-    count: int = 0
-    revenue: Decimal = ZERO
-
-
-@dataclass
 class PlayerokDay:
     revenue: Decimal = ZERO
     operation_count: int = 0
     expense: Decimal = ZERO
-    products: list[Product] | None = field(default_factory=list)
     # Distinguish an explicit refund from an unexpectedly missing API history.
     refund_count: int = 0
 
@@ -111,11 +102,9 @@ class HoldboostDay:
     completed_count: int = 0
 
 
-def aggregate_playerok_days(
-    transactions, days, zone: ZoneInfo, product_lookup=None
-) -> dict[date, PlayerokDay]:
+def aggregate_playerok_days(transactions, days, zone: ZoneInfo) -> dict[date, PlayerokDay]:
     """Assign one final seller amount per deal to the day of its first SELL."""
-    results = {day: PlayerokDay(products=None) for day in days}
+    results = {day: PlayerokDay() for day in days}
     transactions = unique_transactions(transactions)
     for tx in transactions:
         if enum_name(tx.operation) not in {"ITEM_DEFAULT_PRIORITY", "ITEM_PREMIUM_PRIORITY"}:
@@ -124,7 +113,6 @@ def aggregate_playerok_days(
         if day in results and enum_name(tx.status) == "CONFIRMED":
             results[day].expense += abs(money(tx.value))
 
-    products = {}
     for group in sale_groups(transactions):
         day = min(timestamp(tx.created_at) for tx in group).astimezone(zone).date()
         if day not in results:
@@ -140,19 +128,9 @@ def aggregate_playerok_days(
         result = results[day]
         result.revenue += value
         result.operation_count += 1
-        if product_lookup is not None:
-            deal_id = getattr(getattr(current, "props", None), "deal_id", None)
-            key, name = product_lookup(deal_id) if deal_id else ("unknown", "Товар не указан API")
-            by_key = products.setdefault(day, {})
-            product = by_key.setdefault(str(key), Product(str(key), str(name)[:180]))
-            product.count += 1
-            product.revenue += value
 
-    if product_lookup is not None:
-        for day, result in results.items():
-            result.products = list(products.get(day, {}).values())
     return results
 
 
-def aggregate_playerok(transactions, day: date, zone: ZoneInfo, product_lookup) -> PlayerokDay:
-    return aggregate_playerok_days(transactions, [day], zone, product_lookup)[day]
+def aggregate_playerok(transactions, day: date, zone: ZoneInfo) -> PlayerokDay:
+    return aggregate_playerok_days(transactions, [day], zone)[day]

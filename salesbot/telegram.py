@@ -20,13 +20,13 @@ from aiogram.types import (
 from salesbot.config import Settings
 from salesbot.domain import money, rub
 from salesbot.playerok_audit import audit_report
-from salesbot.reports import daily_report, period_report, top_text
+from salesbot.reports import amount, daily_report, period_report
 
 logger = logging.getLogger(__name__)
 MENU = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="📊 Собрать отчёт"), KeyboardButton(text="🔄 Обновить")],
-        [KeyboardButton(text="📈 Статистика"), KeyboardButton(text="🏆 Топ товаров")],
+        [KeyboardButton(text="📈 Статистика"), KeyboardButton(text="💰 Баланс")],
         [KeyboardButton(text="➕ Расход"), KeyboardButton(text="✏️ Исправить день")],
         [KeyboardButton(text="⚙️ Настройки"), KeyboardButton(text="📤 Экспорт")],
         [KeyboardButton(text="⚠️ Ошибки"), KeyboardButton(text="❓ Помощь")],
@@ -83,7 +83,7 @@ HELP = (
     "/refresh [дата] — обновить вопреки режиму skip\n"
     "/today, /yesterday — сохранённый отчёт\n"
     "/stats, /week, /month, /all — статистика за период\n"
-    "/top — топ товаров за выбранный период\n"
+    "/balance — текущий баланс Playerok в заморозке и в процессе\n"
     "/add_expense — добавить расход\n"
     "/expenses [дата] — расходы с ID\n"
     "/delete_expense ID — удалить ошибочный расход\n"
@@ -206,22 +206,19 @@ def build_router(service, db, settings, reschedule):
         await callback.answer()
         await show_period(callback.message, callback.data.split(":")[1])
 
-    @router.message(Command("top"))
-    @router.message(F.text == "🏆 Топ товаров")
-    async def top_menu(message: Message):
-        await message.answer("Топ по итоговой выручке. Выберите период:", reply_markup=periods("top"))
-
-    @router.callback_query(F.data.startswith("top:"))
-    async def top_callback(callback: CallbackQuery):
-        await callback.answer()
-        start, end = bounds(callback.data.split(":")[1])
-        await callback.message.answer("Получаю названия товаров для топа…")
-        if not await service.refresh_products(start, end):
-            await callback.message.answer("Не удалось обновить топ. Подробности: /errors.")
+    @router.message(Command("balance"))
+    @router.message(F.text == "💰 Баланс")
+    async def balance(message: Message):
+        result, error = await service.retry("Playerok/balance", None, service.playerok.balance)
+        if error:
+            await message.answer("Не удалось получить баланс Playerok. Подробности: /errors.", reply_markup=MENU)
             return
-        await callback.message.answer(
-            f"<b>Топ-5 {start} — {end}</b>\n{top_text(db.products(start, end))}\n"
-            "По данным API за собранные дни."
+        frozen, pending = result
+        await message.answer(
+            f"<b>💰 Текущий баланс Playerok</b>\n"
+            f"❄️ В заморозке: <b>{amount(frozen)}</b>\n"
+            f"⌛ В процессе: <b>{amount(pending)}</b>",
+            reply_markup=MENU,
         )
 
     @router.message(Command("add_expense"))

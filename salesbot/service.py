@@ -26,18 +26,6 @@ class AnalyticsService:
                     await stack.enter_async_context(source.batch())
             yield
 
-    async def refresh_products(self, start, end):
-        async with self.lock, self.batch():
-            for row in self.db.rows(start, end):
-                day = date.fromisoformat(row["day"])
-                result, error = await self.retry(
-                    "Playerok/top", day, lambda: self.playerok.collect_products(day, self.zone)
-                )
-                if error:
-                    return False
-                self.db.replace_products(day, result.products or [])
-        return True
-
     @property
     def zone(self):
         return ZoneInfo(self.db.setting("timezone", self.settings.timezone))

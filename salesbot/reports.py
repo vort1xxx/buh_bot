@@ -1,20 +1,10 @@
 from datetime import date, timedelta
-from html import escape
 
 from salesbot.domain import ZERO, cents, rub
 
 
 def amount(value):
     return f"{rub(value):,.2f} ₽".replace(",", " ") if value is not None else "нет данных"
-
-
-def top_text(products):
-    if not products:
-        return "Нет данных о товарах."
-    return "\n".join(
-        f"{i}. {escape(p['name'])} — {p['operation_count']} шт., {amount(p['revenue'])}"
-        for i, p in enumerate(products, 1)
-    )
 
 
 def daily_report(db, day):

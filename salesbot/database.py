@@ -26,14 +26,6 @@ CREATE TABLE IF NOT EXISTS daily_stats (
     updated_at TEXT NOT NULL,
     notified_at TEXT
 );
-CREATE TABLE IF NOT EXISTS daily_products (
-    day TEXT NOT NULL REFERENCES daily_stats(day) ON DELETE CASCADE,
-    product_key TEXT NOT NULL,
-    name TEXT NOT NULL,
-    operation_count INTEGER NOT NULL,
-    revenue INTEGER NOT NULL,
-    PRIMARY KEY(day, product_key)
-);
 CREATE TABLE IF NOT EXISTS manual_expenses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day TEXT NOT NULL,
@@ -153,8 +145,6 @@ class Database:
                     playerok_status='ok' WHERE day=?""",
                     (cents(playerok.revenue), playerok.operation_count, cents(playerok.expense), str(day)),
                 )
-                if playerok.products is not None:
-                    self._replace_products(day, playerok.products)
             elif "Playerok" in errors:
                 self.conn.execute("UPDATE daily_stats SET playerok_status='error' WHERE day=?", (str(day),))
             if holdboost is not None:
@@ -171,17 +161,6 @@ class Database:
             )
             self._recalculate(day)
         return self.get(day)
-
-    def _replace_products(self, day, products):
-        self.conn.execute("DELETE FROM daily_products WHERE day=?", (str(day),))
-        self.conn.executemany(
-            "INSERT INTO daily_products VALUES (?,?,?,?,?)",
-            [(str(day), p.key, p.name, p.count, cents(p.revenue)) for p in products],
-        )
-
-    def replace_products(self, day, products):
-        with self.conn:
-            self._replace_products(day, products)
 
     def get(self, day):
         row = self.conn.execute("SELECT * FROM daily_stats WHERE day=?", (str(day),)).fetchone()
@@ -292,30 +271,6 @@ class Database:
                 (str(day),),
             )
         ]
-
-    def products(self, start, end):
-        # Aggregate ALL daily products in Decimal before selecting a period's top five.
-        totals = {}
-        for row in self.conn.execute(
-            "SELECT * FROM daily_products WHERE day BETWEEN ? AND ? ORDER BY day", (str(start), str(end))
-        ):
-            item = totals.setdefault(
-                row["product_key"],
-                {
-                    "product_key": row["product_key"],
-                    "name": row["name"],
-                    "operation_count": 0,
-                    "revenue": ZERO,
-                },
-            )
-            item["name"] = row["name"]
-            item["operation_count"] += row["operation_count"]
-            item["revenue"] += rub(row["revenue"])
-        ranked = sorted(
-            totals.values(),
-            key=lambda item: (-item["revenue"], -item["operation_count"], item["product_key"]),
-        )
-        return [{**item, "revenue": cents(item["revenue"])} for item in ranked[:5]]
 
     def mark_notified(self, day):
         with self.conn:
