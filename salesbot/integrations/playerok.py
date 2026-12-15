@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
-from salesbot.domain import aggregate_playerok, aggregate_playerok_days
+from salesbot.domain import aggregate_playerok, aggregate_playerok_days, cents
 from salesbot.playerok_assets import ensure_playerok_ca
 from salesbot.playerok_audit import audit_history
 
@@ -90,7 +90,7 @@ class PlayerokClient:
 
     async def collect(self, day, zone):
         async with self.lock:
-            return await asyncio.to_thread(self._collect, day, zone)
+            return await asyncio.to_thread(lambda: aggregate_playerok_days(self._transactions(), [day], zone)[day])
 
     async def collect_days(self, days, zone):
         def read():
@@ -102,6 +102,24 @@ class PlayerokClient:
     async def collect_products(self, day, zone):
         async with self.lock:
             return await asyncio.to_thread(self._collect, day, zone, True)
+
+    async def balance(self):
+        def read():
+            if self.account is None:
+                account = self._connect()
+            else:
+                # The SDK keeps the old profile if the server doesn't return a User.
+                self.account.profile = None
+                account = self.account.get()
+            balance = getattr(getattr(account, "profile", None), "balance", None)
+            frozen = getattr(balance, "frozen", None)
+            pending = getattr(balance, "pending_income", None)
+            if frozen is None or pending is None:
+                raise ValueError("Playerok не вернул обе суммы баланса")
+            return cents(frozen), cents(pending)
+
+        async with self.lock:
+            return await asyncio.to_thread(read)
 
     async def audit(self, start, end, zone):
         async with self.lock, self.batch():
