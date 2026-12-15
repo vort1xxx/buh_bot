@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
-from salesbot.domain import aggregate_playerok, aggregate_playerok_days, cents
+from salesbot.domain import aggregate_playerok, aggregate_playerok_days, cents, pending_sales_amount
 from salesbot.playerok_assets import ensure_playerok_ca
 from salesbot.playerok_audit import audit_history
 
@@ -52,24 +52,26 @@ class PlayerokClient:
             return snapshot["transactions"]
         # Full current history is intentional: later SELL records for a frozen deal
         # must retain the original day's anchor without a persistent order ledger.
+        transactions = self._read_transactions()
+        if snapshot is not None:
+            snapshot["transactions"] = transactions
+        return transactions
+
+    def _read_transactions(self, **filters):
         transactions = []
         cursor = None
         cursors = set()
         for _ in range(self.settings.max_pages):
-            page = self.account.get_transactions(count=24, after_cursor=cursor)
+            page = self.account.get_transactions(count=24, after_cursor=cursor, **filters)
             transactions.extend(page.transactions)
             info = page.page_info
             if not info.has_next_page:
-                break
+                return transactions
             cursor = info.end_cursor
             if not cursor or cursor in cursors or not page.transactions:
                 raise ValueError("Playerok: пагинация зациклилась или вернула пустую страницу")
             cursors.add(cursor)
-        else:
-            raise ValueError("Playerok: достигнут MAX_PAGES; неполные суммы не сохраняются")
-        if snapshot is not None:
-            snapshot["transactions"] = transactions
-        return transactions
+        raise ValueError("Playerok: достигнут MAX_PAGES; неполные суммы не сохраняются")
 
     async def collect(self, day, zone):
         async with self.lock:
@@ -91,11 +93,20 @@ class PlayerokClient:
                 self.account.profile = None
                 account = self.account.get()
             balance = getattr(getattr(account, "profile", None), "balance", None)
-            frozen = getattr(balance, "frozen", None)
-            pending = getattr(balance, "pending_income", None)
-            if frozen is None or pending is None:
-                raise ValueError("Playerok не вернул обе суммы баланса")
-            return cents(frozen), cents(pending)
+            # Playerok's wallet labels pendingIncome "В заморозке".
+            # Its transaction history labels a PENDING sale "В процессе".
+            available = getattr(balance, "available", None)
+            frozen = getattr(balance, "pending_income", None)
+            if available is None or frozen is None:
+                raise ValueError("Playerok не вернул доступную сумму или сумму в заморозке")
+            available, frozen = cents(available), cents(frozen)
+            from playerokapi.enums import TransactionOperations, TransactionStatuses
+
+            # Filter on Playerok's side to avoid fetching the account's entire sales history.
+            transactions = self._read_transactions(
+                operation=TransactionOperations.SELL, status=TransactionStatuses.PENDING
+            )
+            return available, frozen, cents(pending_sales_amount(transactions))
 
         async with self.lock:
             return await asyncio.to_thread(read)
