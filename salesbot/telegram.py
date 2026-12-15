@@ -82,7 +82,7 @@ HELP = (
     "/refresh [дата] — обновить вопреки режиму skip\n"
     "/today, /yesterday — сохранённый отчёт\n"
     "/stats, /week, /month, /all — статистика за период\n"
-    "/balance — текущий баланс Playerok в заморозке и в процессе\n"
+    "/balance — доступный баланс, продажи в процессе и заморозка\n"
     "/add_expense — добавить расход\n"
     "/expenses [дата] — расходы с ID\n"
     "/delete_expense ID — удалить ошибочный расход\n"
@@ -215,11 +215,22 @@ def build_router(service, db, settings, reschedule):
         if error:
             await message.answer("Не удалось получить баланс Playerok. Подробности: /errors.", reply_markup=MENU)
             return
-        frozen, pending = result
+        if len(result) == 2:
+            frozen, pending = result
+            await message.answer(
+                f"<b>💰 Текущий баланс Playerok</b>\n"
+                f"❄️ В заморозке: <b>{amount(frozen)}</b>\n"
+                f"⌛ В процессе: <b>{amount(pending, trim_whole=True)}</b>",
+                reply_markup=MENU,
+            )
+            return
+        available, frozen, pending = result
         await message.answer(
             f"<b>💰 Текущий баланс Playerok</b>\n"
+            f"💳 Доступно: <b>{amount(available)}</b>\n"
             f"❄️ В заморозке: <b>{amount(frozen)}</b>\n"
-            f"⌛ В процессе: <b>{amount(pending, trim_whole=True)}</b>",
+            f"⌛ В процессе: <b>{amount(pending, trim_whole=True)}</b>\n\n"
+            f"Общий баланс: <b>{amount(available + frozen + pending)}</b>",
             reply_markup=MENU,
         )
 

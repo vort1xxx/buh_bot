@@ -70,6 +70,16 @@ def sale_groups(transactions):
     return sales.values()
 
 
+def pending_sales_amount(transactions):
+    """Seller proceeds for deals still marked "В процессе" in the Playerok history."""
+    total = ZERO
+    for group in sale_groups(unique_transactions(transactions)):
+        current = max(group, key=transaction_version)
+        if enum_name(current.status) == "PENDING":
+            total += money(current.value)
+    return total
+
+
 def confirmed_payouts(transactions, start, end, zone):
     """Total debited on withdrawals in deduplicated history, by settlement date."""
     total, count = ZERO, 0
