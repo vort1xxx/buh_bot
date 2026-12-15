@@ -202,7 +202,7 @@ async def test_yesterday_refreshes_late_holdboost_orders_even_without_sales(tele
 async def test_balance_is_in_menu_and_refreshes_in_private_without_changing_reports(telegram, db):
     send, session = telegram
     balance = session.service.playerok.balance
-    balance.side_effect = [(108055, 432100), (0, 1225)]
+    balance.side_effect = [(253, 108055, 432100), (1, 0, 1225)]
     await send("/balance", user_id=999)
     await send("💰 Баланс", chat_type="group")
     balance.assert_not_awaited()
@@ -215,11 +215,14 @@ async def test_balance_is_in_menu_and_refreshes_in_private_without_changing_repo
     db.save_sources(day, PlayerokDay(Decimal("94"), 1), HoldboostDay())
     before = db.get(day)
     text = (await send("💰 Баланс"))[-1]
+    assert "Доступно: <b>2.53 ₽</b>" in text
+    assert "Общий баланс: <b>5 404.08 ₽</b>" in text
     assert "В заморозке: <b>1 080.55 ₽</b>" in text
     assert "В процессе: <b>4 321 ₽</b>" in text
     text = (await send("/balance"))[-1]
     assert "В заморозке: <b>0.00 ₽</b>" in text
     assert "В процессе: <b>12.25 ₽</b>" in text
+    assert "Общий баланс: <b>12.26 ₽</b>" in text
     assert db.get(day) == before
     session.service.playerok.collect.assert_not_awaited()
     session.service.holdboost.collect.assert_not_awaited()

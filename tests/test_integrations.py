@@ -198,25 +198,47 @@ async def test_playerok_startup_probe_reads_one_transaction_and_uses_selected_pr
     assert result == {"access": "new", "refresh": "updated"}
 
 
-async def test_playerok_balance_refreshes_the_profile_on_every_request(settings):
+async def test_playerok_balance_uses_frozen_wallet_field_and_latest_pending_sales(settings):
     class Account:
         profile = None
         calls = 0
 
         def __init__(self, **kwargs):
-            pass
+            self.cursors = []
 
         def get(self):
             self.calls += 1
-            self.profile = NS(balance=NS(frozen="5.05", pending_income=str(self.calls)))
+            self.profile = NS(balance=NS(available="24.12", frozen="5.05", pending_income=str(self.calls)))
             return self
 
+        def get_transactions(self, *, count, after_cursor, operation, status):
+            assert count == 24 and operation.name == "SELL" and status.name == "PENDING"
+            self.cursors.append(after_cursor)
+            if after_cursor is None:
+                rows = [
+                    transaction("open", deal="pending", status="PENDING", value="12.25"),
+                    transaction("later", deal="done", status="PROCESSING", value="200"),
+                    transaction("old-refund", deal="refund", status="PENDING", value="300"),
+                    transaction("old-confirm", deal="confirm", status="PENDING", value="500"),
+                ]
+            else:
+                rows = [
+                    transaction("open", deal="pending", status="PENDING", value="12.25"),
+                    transaction("older", deal="done", status="PENDING", value="200"),
+                    transaction("refund", deal="refund", status="ROLLED_BACK", value="300"),
+                    transaction("final", deal="confirm", status="CONFIRMED", value="500"),
+                    transaction("payout", operation="WITHDRAW", status="PENDING", value="800"),
+                    transaction("open2", deal="pending2", status="PENDING", value=str(self.calls)),
+                ]
+            return NS(transactions=rows, page_info=NS(has_next_page=after_cursor is None, end_cursor="next"))
+
     client = PlayerokClient(settings, Account)
-    assert await client.balance() == (505, 100)
-    assert await client.balance() == (505, 200)
+    assert await client.balance() == (2412, 100, 1325)
+    assert await client.balance() == (2412, 200, 1425)
+    assert client.account.cursors == [None, "next", None, "next"]
 
 
-@pytest.mark.parametrize("balance", [None, NS(frozen=0), NS(frozen="NaN", pending_income=1)])
+@pytest.mark.parametrize("balance", [None, NS(frozen=0), NS(pending_income=0), NS(available=0, pending_income="NaN")])
 async def test_playerok_balance_rejects_missing_or_invalid_amounts(settings, balance):
     client = PlayerokClient(settings)
     account = NS(profile=NS(balance=NS(frozen=1, pending_income=2)))
@@ -227,6 +249,25 @@ async def test_playerok_balance_rejects_missing_or_invalid_amounts(settings, bal
         return account
 
     account.get = refresh
+    account.get_transactions = lambda **kwargs: NS(transactions=[], page_info=NS(has_next_page=False))
     client.account = account
     with pytest.raises(ValueError):
+        await client.balance()
+
+
+async def test_playerok_balance_rejects_incomplete_sales_history(settings):
+    account = NS()
+
+    def refresh():
+        account.profile = NS(balance=NS(available=1, pending_income=10))
+        return account
+
+    account.get = refresh
+    account.get_transactions = lambda **kwargs: NS(
+        transactions=[transaction(status="PENDING")],
+        page_info=NS(has_next_page=True, end_cursor="same"),
+    )
+    client = PlayerokClient(settings)
+    client.account = account
+    with pytest.raises(ValueError, match="пагинация"):
         await client.balance()
