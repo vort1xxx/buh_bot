@@ -71,26 +71,9 @@ class PlayerokClient:
             snapshot["transactions"] = transactions
         return transactions
 
-    def _collect(self, day, zone, with_products=False):
-        transactions = self._transactions()
-        snapshot = self._batch.get()
-        products = snapshot.setdefault("products", {}) if snapshot is not None else {}
-
-        def lookup(deal_id):
-            if deal_id not in products:
-                deal = self.account.get_deal(deal_id)
-                if deal.item is None:
-                    products[deal_id] = ("unknown", "Товар не указан API")
-                else:
-                    # A listing may be re-created with a new id; only identical ids are merged.
-                    products[deal_id] = (str(deal.item.id), deal.item.name)
-            return products[deal_id]
-
-        return aggregate_playerok(transactions, day, zone, lookup if with_products else None)
-
     async def collect(self, day, zone):
         async with self.lock:
-            return await asyncio.to_thread(lambda: aggregate_playerok_days(self._transactions(), [day], zone)[day])
+            return await asyncio.to_thread(lambda: aggregate_playerok(self._transactions(), day, zone))
 
     async def collect_days(self, days, zone):
         def read():
@@ -98,10 +81,6 @@ class PlayerokClient:
 
         async with self.lock:
             return await asyncio.to_thread(read)
-
-    async def collect_products(self, day, zone):
-        async with self.lock:
-            return await asyncio.to_thread(self._collect, day, zone, True)
 
     async def balance(self):
         def read():
