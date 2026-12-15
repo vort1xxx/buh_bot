@@ -3,8 +3,11 @@ from datetime import date, timedelta
 from salesbot.domain import ZERO, cents, rub
 
 
-def amount(value):
-    return f"{rub(value):,.2f} ₽".replace(",", " ") if value is not None else "нет данных"
+def amount(value, *, trim_whole=False):
+    if value is None:
+        return "нет данных"
+    precision = 0 if trim_whole and value % 100 == 0 else 2
+    return f"{rub(value):,.{precision}f} ₽".replace(",", " ")
 
 
 def daily_report(db, day):

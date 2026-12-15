@@ -29,7 +29,6 @@ MENU = ReplyKeyboardMarkup(
         [KeyboardButton(text="📈 Статистика"), KeyboardButton(text="💰 Баланс")],
         [KeyboardButton(text="➕ Расход"), KeyboardButton(text="✏️ Исправить день")],
         [KeyboardButton(text="⚙️ Настройки"), KeyboardButton(text="⚠️ Ошибки")],
-        [KeyboardButton(text="❓ Помощь")],
     ],
     resize_keyboard=True,
 )
@@ -164,9 +163,12 @@ def build_router(service, db, settings, reschedule):
         await question(message, state)
 
     @router.message(CommandStart())
-    @router.message(Command("help"))
-    @router.message(F.text == "❓ Помощь")
     async def start(message: Message, state: FSMContext):
+        await state.clear()
+        await message.answer("Выбери действие в меню.", reply_markup=MENU)
+
+    @router.message(Command("help"))
+    async def help_command(message: Message, state: FSMContext):
         await state.clear()
         await message.answer(HELP, reply_markup=MENU)
 
@@ -217,7 +219,7 @@ def build_router(service, db, settings, reschedule):
         await message.answer(
             f"<b>💰 Текущий баланс Playerok</b>\n"
             f"❄️ В заморозке: <b>{amount(frozen)}</b>\n"
-            f"⌛ В процессе: <b>{amount(pending)}</b>",
+            f"⌛ В процессе: <b>{amount(pending, trim_whole=True)}</b>",
             reply_markup=MENU,
         )
 

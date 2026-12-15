@@ -106,7 +106,7 @@ async def main():
             [
                 BotCommand(command=cmd, description=label)
                 for cmd, label in (
-                    ("start", "Меню и помощь"),
+                    ("start", "Главное меню"),
                     ("report", "Собрать вчера"),
                     ("refresh", "Обновить вчера"),
                     ("today", "Сегодня"),
