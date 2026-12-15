@@ -28,8 +28,8 @@ MENU = ReplyKeyboardMarkup(
         [KeyboardButton(text="📊 Собрать отчёт"), KeyboardButton(text="🔄 Обновить")],
         [KeyboardButton(text="📈 Статистика"), KeyboardButton(text="💰 Баланс")],
         [KeyboardButton(text="➕ Расход"), KeyboardButton(text="✏️ Исправить день")],
-        [KeyboardButton(text="⚙️ Настройки"), KeyboardButton(text="📤 Экспорт")],
-        [KeyboardButton(text="⚠️ Ошибки"), KeyboardButton(text="❓ Помощь")],
+        [KeyboardButton(text="⚙️ Настройки"), KeyboardButton(text="⚠️ Ошибки")],
+        [KeyboardButton(text="❓ Помощь")],
     ],
     resize_keyboard=True,
 )
@@ -301,6 +301,7 @@ def build_router(service, db, settings, reschedule):
             inline_keyboard=[
                 [InlineKeyboardButton(text="Время отчёта", callback_data="setting:report_time")],
                 [InlineKeyboardButton(text="Режим дубликатов", callback_data="setting:duplicate_mode")],
+                [InlineKeyboardButton(text="📤 Экспорт", callback_data="export:csv")],
             ]
         )
         await message.answer(settings_text(), reply_markup=keyboard)
@@ -336,9 +337,13 @@ def build_router(service, db, settings, reschedule):
         )
 
     @router.message(Command("export"))
-    @router.message(F.text == "📤 Экспорт")
     async def export(message: Message):
         await message.answer_document(BufferedInputFile(db.export(), filename="daily-analytics.csv"))
+
+    @router.callback_query(F.data == "export:csv", F.message.as_("message"))
+    async def export_callback(callback: CallbackQuery, message: Message):
+        await callback.answer()
+        await export(message)
 
     @router.message(Command("errors"))
     @router.message(F.text == "⚠️ Ошибки")
