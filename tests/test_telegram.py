@@ -181,3 +181,37 @@ async def test_yesterday_refreshes_late_holdboost_orders_even_without_sales(tele
     assert db.get(yesterday)["holdboost_completed"] == 2
     assert db.get(yesterday)["net_profit"] == -12550
     assert db.get(yesterday)["notified_at"] is None
+
+
+async def test_balance_is_in_menu_and_refreshes_in_private_without_changing_reports(telegram, db):
+    send, session = telegram
+    balance = session.service.playerok.balance
+    balance.side_effect = [(108055, 0), (0, 1225)]
+    await send("/balance", user_id=999)
+    await send("💰 Баланс", chat_type="group")
+    balance.assert_not_awaited()
+
+    texts = await send("/start")
+    assert "/balance" in texts[-1]
+    assert session.calls[-1].reply_markup.keyboard[1][1].text == "💰 Баланс"
+
+    day = date(2026, 12, 5)
+    db.save_sources(day, PlayerokDay(Decimal("94"), 1), HoldboostDay())
+    before = db.get(day)
+    text = (await send("💰 Баланс"))[-1]
+    assert "В заморозке: <b>1 080.55 ₽</b>" in text
+    assert "В процессе: <b>0.00 ₽</b>" in text
+    text = (await send("/balance"))[-1]
+    assert "В заморозке: <b>0.00 ₽</b>" in text
+    assert "В процессе: <b>12.25 ₽</b>" in text
+    assert db.get(day) == before
+    session.service.playerok.collect.assert_not_awaited()
+    session.service.holdboost.collect.assert_not_awaited()
+
+
+async def test_unavailable_balance_does_not_display_zero(telegram):
+    send, session = telegram
+    session.service.playerok.balance.side_effect = RuntimeError("unavailable")
+    text = (await send("/balance"))[-1]
+    assert "Не удалось получить баланс" in text
+    assert "₽" not in text

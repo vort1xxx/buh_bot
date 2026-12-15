@@ -9,7 +9,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from salesbot.domain import HoldboostDay, PlayerokDay, Product
+from salesbot.domain import HoldboostDay, PlayerokDay
 from salesbot.integrations.holdboost import HoldboostClient, HoldboostResponseError
 from salesbot.integrations.playerok import PlayerokClient
 from salesbot.service import AnalyticsService
@@ -22,7 +22,7 @@ ZONE = ZoneInfo("Etc/GMT-2")
 class Account:
     def __init__(self, **kwargs):
         self.requests = 0
-        self.deals = 0
+
 
     def get(self):
         return self
@@ -34,24 +34,14 @@ class Account:
             page_info=NS(has_next_page=False, end_cursor=None),
         )
 
-    def get_deal(self, deal_id):
-        self.deals += 1
-        return NS(item=NS(id="product", name="Product"))
-
-
-async def test_playerok_week_uses_one_history_snapshot_and_no_product_requests(settings):
+async def test_playerok_week_uses_one_history_snapshot(settings):
     client = PlayerokClient(settings, Account)
     async with client.batch():
         rows = [await client.collect(DAY + timedelta(days=i), ZONE) for i in range(7)]
     assert client.account.requests == 1
-    assert client.account.deals == 0
     assert rows[0].revenue == Decimal("100")
-    assert rows[0].products is None
     await client.collect(DAY, ZONE)
     assert client.account.requests == 2  # A later /refresh does not reuse stale orders.
-    detailed = await client.collect_products(DAY, ZONE)
-    assert client.account.deals == 1
-    assert detailed.products[0].name == "Product"
     assert client._batch.get() is None
 
 
@@ -166,16 +156,3 @@ async def test_conflicting_order_price_between_keys_is_rejected(settings):
             await client.collect(DAY, ZONE)
     finally:
         await client.close()
-
-
-async def test_product_refresh_does_not_change_saved_financial_totals(settings, db):
-    db.save_sources(DAY, PlayerokDay(Decimal("94"), 1), HoldboostDay())
-    playerok = AsyncMock()
-    playerok.collect_products.return_value = PlayerokDay(
-        Decimal("999"), 99, products=[Product("id", "Product", 99, Decimal("999"))]
-    )
-    service = AnalyticsService(settings, db, playerok, AsyncMock(), AsyncMock())
-    assert await service.refresh_products(DAY, DAY)
-    assert db.get(DAY)["revenue"] == 9400
-    assert db.get(DAY)["operation_count"] == 1
-    assert db.products(DAY, DAY)[0]["name"] == "Product"

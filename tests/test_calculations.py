@@ -12,7 +12,7 @@ ZONE = ZoneInfo("Etc/GMT-2")
 
 
 def aggregate(items, day=DAY):
-    return aggregate_playerok(items, day, ZONE, lambda deal: ("p1", "Товар"))
+    return aggregate_playerok(items, day, ZONE)
 
 
 def test_seller_amount_unmodified_and_negative_preserved():

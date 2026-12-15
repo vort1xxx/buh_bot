@@ -160,9 +160,6 @@ async def test_playerok_real_method_signatures_and_page_iteration(settings):
                 page_info=NS(has_next_page=after_cursor is None, end_cursor="next"),
             )
 
-        def get_deal(self, deal_id):
-            return NS(item=NS(id="product", name="Product"))
-
     client = PlayerokClient(settings, Account)
     result = await client.collect(DAY, ZONE)
     assert result.operation_count == 1
@@ -199,3 +196,37 @@ async def test_playerok_startup_probe_reads_one_transaction_and_uses_selected_pr
 
     result = await PlayerokClient(settings, Account).check_connection()
     assert result == {"access": "new", "refresh": "updated"}
+
+
+async def test_playerok_balance_refreshes_the_profile_on_every_request(settings):
+    class Account:
+        profile = None
+        calls = 0
+
+        def __init__(self, **kwargs):
+            pass
+
+        def get(self):
+            self.calls += 1
+            self.profile = NS(balance=NS(frozen="5.05", pending_income=str(self.calls)))
+            return self
+
+    client = PlayerokClient(settings, Account)
+    assert await client.balance() == (505, 100)
+    assert await client.balance() == (505, 200)
+
+
+@pytest.mark.parametrize("balance", [None, NS(frozen=0), NS(frozen="NaN", pending_income=1)])
+async def test_playerok_balance_rejects_missing_or_invalid_amounts(settings, balance):
+    client = PlayerokClient(settings)
+    account = NS(profile=NS(balance=NS(frozen=1, pending_income=2)))
+
+    def refresh():
+        if balance is not None:
+            account.profile = NS(balance=balance)
+        return account
+
+    account.get = refresh
+    client.account = account
+    with pytest.raises(ValueError):
+        await client.balance()

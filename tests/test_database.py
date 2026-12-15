@@ -3,21 +3,20 @@ from decimal import Decimal
 
 import pytest
 
-from salesbot.domain import HoldboostDay, PlayerokDay, Product
+from salesbot.domain import HoldboostDay, PlayerokDay
 from salesbot.reports import daily_report, period_report
 
 DAY = date(2026, 12, 5)
 
 
-def test_upsert_zero_days_and_atomic_replacement_of_product_totals(db):
+def test_upsert_zero_days(db):
     db.save_sources(DAY, PlayerokDay(), HoldboostDay())
     db.save_sources(
-        DAY, PlayerokDay(Decimal("94"), 1, products=[Product("p", "Name", 1, Decimal("94"))]), HoldboostDay()
+        DAY, PlayerokDay(Decimal("94"), 1), HoldboostDay()
     )
     db.save_sources(DAY, PlayerokDay(), HoldboostDay())
     assert len(db.rows(DAY, DAY)) == 1
     assert db.get(DAY)["net_profit"] == 0
-    assert db.products(DAY, DAY) == []
 
 
 def test_manual_overrides_survive_refresh_and_expense_deletion(db):
@@ -61,15 +60,6 @@ def test_manual_recovery_of_completely_unavailable_day(db):
     )
     assert db.get(DAY)["net_profit"] == 16500
     assert db.get(DAY)["sync_status"] == "manual"
-
-
-def test_period_top_uses_products_outside_daily_top_five(db):
-    for day in (DAY, date(2026, 12, 6)):
-        products = [Product(f"{day}-{i}", str(i), 1, Decimal("100")) for i in range(5)]
-        products.append(Product("consistent", "Consistent", 1, Decimal("99")))
-        db.save_sources(day, PlayerokDay(Decimal("599"), 6, products=products), HoldboostDay())
-    assert db.products(DAY, date(2026, 12, 6))[0]["product_key"] == "consistent"
-    assert db.products(DAY, date(2026, 12, 6))[0]["revenue"] == 19800
 
 
 def test_csv_has_effective_money_and_unknowns_remain_blank(db):
