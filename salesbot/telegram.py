@@ -215,15 +215,6 @@ def build_router(service, db, settings, reschedule):
         if error:
             await message.answer("Не удалось получить баланс Playerok. Подробности: /errors.", reply_markup=MENU)
             return
-        if len(result) == 2:
-            frozen, pending = result
-            await message.answer(
-                f"<b>💰 Текущий баланс Playerok</b>\n"
-                f"❄️ В заморозке: <b>{amount(frozen)}</b>\n"
-                f"⌛ В процессе: <b>{amount(pending, trim_whole=True)}</b>",
-                reply_markup=MENU,
-            )
-            return
         available, frozen, pending = result
         await message.answer(
             f"<b>💰 Текущий баланс Playerok</b>\n"
