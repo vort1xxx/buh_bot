@@ -202,13 +202,13 @@ async def test_yesterday_refreshes_late_holdboost_orders_even_without_sales(tele
 async def test_balance_is_in_menu_and_refreshes_in_private_without_changing_reports(telegram, db):
     send, session = telegram
     balance = session.service.playerok.balance
-    balance.side_effect = [(108055, 0), (0, 1225)]
+    balance.side_effect = [(108055, 432100), (0, 1225)]
     await send("/balance", user_id=999)
     await send("💰 Баланс", chat_type="group")
     balance.assert_not_awaited()
 
     texts = await send("/start")
-    assert "/balance" in texts[-1]
+    assert "/balance" not in texts[-1]
     assert session.calls[-1].reply_markup.keyboard[1][1].text == "💰 Баланс"
 
     day = date(2026, 12, 5)
@@ -216,7 +216,7 @@ async def test_balance_is_in_menu_and_refreshes_in_private_without_changing_repo
     before = db.get(day)
     text = (await send("💰 Баланс"))[-1]
     assert "В заморозке: <b>1 080.55 ₽</b>" in text
-    assert "В процессе: <b>0.00 ₽</b>" in text
+    assert "В процессе: <b>4 321 ₽</b>" in text
     text = (await send("/balance"))[-1]
     assert "В заморозке: <b>0.00 ₽</b>" in text
     assert "В процессе: <b>12.25 ₽</b>" in text
@@ -260,3 +260,15 @@ async def test_csv_export_is_in_settings_not_in_the_main_menu(telegram, db):
     await send("/export")
     assert isinstance(session.calls[-1], SendDocument)
     assert session.calls[-1].document.data == db.export()
+
+
+
+async def test_start_shows_the_keyboard_without_help_and_help_command_still_works(telegram):
+    send, session = telegram
+    assert (await send("/start")) == ["Выбери действие в меню."]
+    assert all(
+        "Помощь" not in button.text
+        for row in session.calls[-1].reply_markup.keyboard
+        for button in row
+    )
+    assert "/balance" in (await send("/help"))[-1]
