@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock
@@ -5,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, SendDocument
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendDocument
 from aiogram.types import CallbackQuery, Chat, Message, MessageEntity, Update, User
 
 from salesbot.domain import HoldboostDay, PlayerokDay
@@ -25,11 +26,14 @@ class LocalSession(BaseSession):
         self.calls.append(method)
         if isinstance(method, AnswerCallbackQuery):
             return True
-        return Message(
-            message_id=len(self.calls),
-            date=datetime.now(UTC),
-            chat=Chat(id=method.chat_id, type="private"),
-            text=getattr(method, "text", None),
+        return Message.model_validate(
+            {
+                "message_id": getattr(method, "message_id", None) or len(self.calls),
+                "date": datetime.now(UTC),
+                "chat": {"id": method.chat_id, "type": "private"},
+                "text": getattr(method, "text", None),
+            },
+            context={"bot": bot},
         )
 
     async def stream_content(self, *args, **kwargs):
@@ -275,3 +279,61 @@ async def test_start_shows_the_keyboard_without_help_and_help_command_still_work
         for button in row
     )
     assert "/balance" in (await send("/help"))[-1]
+
+
+async def test_stats_button_shows_saved_report_before_refresh_and_edits_it(telegram, db):
+    send, session = telegram
+    service = session.service
+    yesterday, today = date(2026, 12, 13), date(2026, 12, 14)
+    service.today = lambda: today
+    db.save_sources(yesterday, PlayerokDay(Decimal("94"), 1), HoldboostDay())
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def read(days, zone):
+        started.set()
+        await release.wait()
+        return {day: PlayerokDay(Decimal("105"), 1) if day == yesterday else PlayerokDay() for day in days}
+
+    service.playerok.collect_days.side_effect = read
+    service.playerok.collect.side_effect = lambda day, zone: (
+        PlayerokDay(Decimal("105"), 1) if day == yesterday else PlayerokDay()
+    )
+    await send("📈 Статистика")
+    week = next(
+        button for row in session.calls[-1].reply_markup.inline_keyboard for button in row
+        if button.text == "7 дней"
+    )
+    task = asyncio.create_task(session.click(week.callback_data))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert isinstance(session.calls[-2], AnswerCallbackQuery)
+        assert "Выручка: 94.00 ₽" in session.calls[-1].text
+        assert "Проверяю обновления" in session.calls[-1].text
+        report_id = len(session.calls)
+    finally:
+        release.set()
+        await task
+    edit = session.calls[-1]
+    assert isinstance(edit, EditMessageText)
+    assert edit.message_id == report_id
+    assert "Выручка: 105.00 ₽" in edit.text
+    assert "Проверяю обновления" not in edit.text
+
+
+@pytest.mark.parametrize("has_saved", [True, False])
+async def test_stats_keeps_available_data_when_source_fails(telegram, db, has_saved):
+    send, session = telegram
+    service = session.service
+    today = date(2026, 12, 14)
+    service.today = lambda: today
+    if has_saved:
+        db.save_sources(today, PlayerokDay(Decimal("94"), 1), HoldboostDay())
+    service.playerok.collect_days.side_effect = RuntimeError("unavailable")
+    text = (await send("/month"))[-1]
+    assert "Не удалось полностью обновить" in text
+    assert "/errors" in text
+    if has_saved:
+        assert "Выручка: 94.00 ₽" in text
+    else:
+        assert "ещё нет записей" in text
+        assert "₽" not in text
