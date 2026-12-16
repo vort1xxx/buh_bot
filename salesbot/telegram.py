@@ -128,17 +128,30 @@ def build_router(service, db, settings, reschedule):
 
     async def show_period(message, period):
         start, end = bounds(period)
-        if period in {"today", "yesterday"}:
-            if period == "yesterday":
-                await service.collect(start, force=True)
-            await message.answer(daily_report(db, start))
+        def render():
+            if start == end and period in {"today", "yesterday"}:
+                return daily_report(db, start)
+            return period_report(db, start, end)
+
+        if period == "today":
+            await message.answer(render())
+            return
+
+        # Don't hide the last saved report behind live API requests and retries.
+        progress = await message.answer(
+            render() + "\n\n⏳ Выше сохранённые данные. Проверяю обновления…"
+        )
+        if period == "yesterday":
+            refreshed = not (await service.collect(start, force=True))["last_error"]
         else:
-            if await service.refresh_period(start, end):
-                await message.answer(period_report(db, start, end))
-            else:
-                await message.answer(
-                    "Не удалось обновить данные Playerok или HoldBoost. Повторите запрос или проверьте /errors."
-                )
+            refreshed = await service.refresh_period(start, end)
+        result = render()
+        if not refreshed:
+            result += (
+                "\n\n⚠️ Не удалось полностью обновить данные Playerok или HoldBoost. "
+                "Выше доступные данные. Подробности: /errors."
+            )
+        await progress.edit_text(result)
 
     async def question(message, state):
         data = await state.get_data()
