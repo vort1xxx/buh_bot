@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendDocument
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendDocument, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, MessageEntity, Update, User
 
 from salesbot.domain import HoldboostDay, PlayerokDay
@@ -67,9 +67,9 @@ def telegram(settings, db):
         await dispatcher.feed_update(bot, Update(update_id=len(session.calls) + 1, message=message))
         return [getattr(call, "text", "") for call in session.calls]
 
-    async def click(data, user_id=100, chat_type="private"):
+    async def click(data, user_id=100, chat_type="private", message_id=1):
         menu_message = Message(
-            message_id=1,
+            message_id=message_id,
             date=datetime.now(UTC),
             chat=Chat(id=100, type=chat_type),
         )
@@ -303,21 +303,64 @@ async def test_stats_button_shows_saved_report_before_refresh_and_edits_it(teleg
         button for row in session.calls[-1].reply_markup.inline_keyboard for button in row
         if button.text == "7 дней"
     )
-    task = asyncio.create_task(session.click(week.callback_data))
+    menu_id = len(session.calls)
+    task = asyncio.create_task(session.click(week.callback_data, message_id=menu_id))
     try:
         await asyncio.wait_for(started.wait(), timeout=2)
         assert isinstance(session.calls[-2], AnswerCallbackQuery)
         assert "Выручка: 94.00 ₽" in session.calls[-1].text
         assert "Проверяю обновления" in session.calls[-1].text
-        report_id = len(session.calls)
+        initial_edit = session.calls[-1]
+        assert isinstance(initial_edit, EditMessageText)
+        assert initial_edit.message_id == menu_id
+        assert initial_edit.reply_markup is None
+        await session.click("stats:month", message_id=menu_id)
+        assert isinstance(session.calls[-1], AnswerCallbackQuery)
+        assert "ещё обновляется" in session.calls[-1].text
     finally:
         release.set()
         await task
     edit = session.calls[-1]
     assert isinstance(edit, EditMessageText)
-    assert edit.message_id == report_id
+    assert edit.message_id == menu_id
+    assert edit.reply_markup == session.calls[menu_id - 1].reply_markup
     assert "Выручка: 105.00 ₽" in edit.text
     assert "Проверяю обновления" not in edit.text
+    assert not any(isinstance(call, SendMessage) for call in session.calls[menu_id:])
+
+
+async def test_stats_today_edits_original_period_picker(telegram, db):
+    send, session = telegram
+    service = session.service
+    today = date(2026, 12, 14)
+    service.today = lambda: today
+    db.save_sources(today, PlayerokDay(Decimal("94"), 1), HoldboostDay())
+    await send("/stats")
+    buttons = session.calls[-1].reply_markup
+    menu_id = len(session.calls)
+    await session.click("stats:today", message_id=menu_id)
+    ack, edit = session.calls[menu_id:]
+    assert isinstance(ack, AnswerCallbackQuery)
+    assert isinstance(edit, EditMessageText)
+    assert edit.message_id == menu_id
+    assert edit.reply_markup == buttons
+    assert "Итоговая выручка: <b>94.00 ₽</b>" in edit.text
+    service.playerok.collect.assert_not_awaited()
+
+
+async def test_stats_callback_keeps_buttons_and_same_message_on_refresh_failure(telegram):
+    send, session = telegram
+    session.service.today = lambda: date(2026, 12, 14)
+    session.service.playerok.collect_days.side_effect = RuntimeError("unavailable")
+    await send("/stats")
+    buttons = session.calls[-1].reply_markup
+    menu_id = len(session.calls)
+    await session.click("stats:month", message_id=menu_id)
+    ack, first, last = session.calls[menu_id:]
+    assert isinstance(ack, AnswerCallbackQuery)
+    assert all(isinstance(edit, EditMessageText) and edit.message_id == menu_id for edit in (first, last))
+    assert "Не удалось полностью обновить" in last.text
+    assert last.reply_markup == buttons
 
 
 @pytest.mark.parametrize("has_saved", [True, False])
