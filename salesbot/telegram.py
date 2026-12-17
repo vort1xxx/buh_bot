@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from html import escape
 
 from aiogram import BaseMiddleware, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -126,7 +127,16 @@ def build_router(service, db, settings, reschedule):
             return db.first_day() or today, today
         raise ValueError("Неизвестный период")
 
-    async def show_period(message, period):
+    active_stats = set()
+
+    async def edit_period(message, text, *, buttons):
+        try:
+            await message.edit_text(text, reply_markup=periods("stats") if buttons else None)
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc).casefold():
+                raise
+
+    async def show_period(message, period, *, edit_in_place=False):
         start, end = bounds(period)
         def render():
             if start == end and period in {"today", "yesterday"}:
@@ -134,13 +144,18 @@ def build_router(service, db, settings, reschedule):
             return period_report(db, start, end)
 
         if period == "today":
-            await message.answer(render())
+            if edit_in_place:
+                await edit_period(message, render(), buttons=True)
+            else:
+                await message.answer(render())
             return
 
         # Don't hide the last saved report behind live API requests and retries.
-        progress = await message.answer(
-            render() + "\n\n⏳ Выше сохранённые данные. Проверяю обновления…"
-        )
+        saved = render() + "\n\n⏳ Выше сохранённые данные. Проверяю обновления…"
+        if edit_in_place:
+            await edit_period(message, saved, buttons=False)
+        else:
+            progress = await message.answer(saved)
         if period == "yesterday":
             refreshed = not (await service.collect(start, force=True))["last_error"]
         else:
@@ -151,7 +166,10 @@ def build_router(service, db, settings, reschedule):
                 "\n\n⚠️ Не удалось полностью обновить данные Playerok или HoldBoost. "
                 "Выше доступные данные. Подробности: /errors."
             )
-        await progress.edit_text(result)
+        if edit_in_place:
+            await edit_period(message, result, buttons=True)
+        else:
+            await progress.edit_text(result)
 
     async def question(message, state):
         data = await state.get_data()
@@ -216,10 +234,22 @@ def build_router(service, db, settings, reschedule):
     async def stats_menu(message: Message):
         await message.answer("Выберите период:", reply_markup=periods("stats"))
 
-    @router.callback_query(F.data.startswith("stats:"))
+    @router.callback_query(F.data.in_({"stats:today", "stats:yesterday", "stats:week", "stats:month", "stats:all"}))
     async def stats_callback(callback: CallbackQuery):
-        await callback.answer()
-        await show_period(callback.message, callback.data.split(":")[1])
+        message = callback.message
+        if not isinstance(message, Message):
+            await callback.answer("Откройте «Статистику» заново")
+            return
+        key = (message.chat.id, message.message_id)
+        if key in active_stats:
+            await callback.answer("Отчёт ещё обновляется")
+            return
+        active_stats.add(key)
+        try:
+            await callback.answer()
+            await show_period(message, callback.data.split(":", 1)[1], edit_in_place=True)
+        finally:
+            active_stats.discard(key)
 
     @router.message(Command("balance"))
     @router.message(F.text == "💰 Баланс")
