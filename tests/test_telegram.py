@@ -177,7 +177,7 @@ async def test_sales_repriced_without_changing_expenses(telegram, db):
     }
     text = (await send("/all"))[-1]
     assert "Выручка: 1 000.00 ₽" in text
-    assert "Прибыль: 924.75 ₽" in text
+    assert "Прибыль: 887.76 ₽" in text
     assert db.get(day)["notified_at"]
     assert db.get(day)["revenue"] == 100000
     service.playerok.collect_days.return_value[day] = PlayerokDay(refund_count=1)
@@ -380,3 +380,38 @@ async def test_stats_keeps_available_data_when_source_fails(telegram, db, has_sa
     else:
         assert "ещё нет записей" in text
         assert "₽" not in text
+
+
+@pytest.mark.parametrize(
+    ("values", "daily_expected", "period_expected"),
+    [
+        ([10000, 5000], "96.00", "144.00"),
+        ([10000, -7000], "96.00", "28.80"),
+        ([10000, -10000], "96.00", "0.00"),
+        ([10000, -11000], "96.00", "-10.00"),
+        ([-7000], "-70.00", "-70.00"),
+        ([0], "0.00", "0.00"),
+        ([None], "нет данных", "нет данных"),
+    ],
+)
+def test_reports_apply_sbp_only_to_positive_period_profit(values, daily_expected, period_expected):
+    from unittest.mock import Mock
+
+    from salesbot.reports import daily_report, period_report
+
+    day = date(2026, 12, 18)
+    rows = [
+        dict(
+            revenue=20000, operation_count=1, playerok_expense=0, holdboost_expense=0,
+            holdboost_completed=0, extra_expense=0, net_profit=value, sync_status="ok",
+            playerok_status="ok", holdboost_status="ok",
+        )
+        for value in values
+    ]
+    db = Mock()
+    db.get.side_effect = [rows[0], None]
+    db.rows.return_value = rows
+    unit = "" if daily_expected == "нет данных" else " ₽"
+    assert f"Чистая прибыль: {daily_expected}{unit}</b>" in daily_report(db, day)
+    assert f"Прибыль: {period_expected}{unit}</b>" in period_report(db, day, day)
+    assert [row["net_profit"] for row in rows] == values
