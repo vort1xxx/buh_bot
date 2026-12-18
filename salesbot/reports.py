@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from decimal import Decimal
 
 from salesbot.domain import ZERO, cents, rub
 
@@ -10,10 +11,18 @@ def amount(value, *, trim_whole=False):
     return f"{rub(value):,.{precision}f} ₽".replace(",", " ")
 
 
+def profit_after_sbp(value: int | None) -> int | None:
+    """Estimate 4% SBP on positive profit only; stored sale and expense data are unchanged."""
+    if value is None or value <= 0:
+        return value
+    return cents(rub(value) * Decimal("0.96"))
+
+
 def daily_report(db, day):
     row = db.get(day)
     if row is None:
         return f"За {day:%d.%m.%Y} данные ещё не собирались. Используйте /report {day}."
+    profit = profit_after_sbp(row["net_profit"])
     count = row["operation_count"] if row["operation_count"] is not None else "нет данных"
     labels = {"ok": "собран", "manual": "с ручными корректировками", "partial": "неполные данные"}
     text = (
@@ -24,7 +33,7 @@ def daily_report(db, day):
         f"HoldBoost: {amount(row['holdboost_expense'])}\n"
         f"Выполнено заказов HoldBoost: {row['holdboost_completed'] if row['holdboost_completed'] is not None else 'нет данных'}\n"
         f"Прочие расходы: {amount(row['extra_expense'])}\n"
-        f"<b>Чистая прибыль: {amount(row['net_profit'])}</b>\n\n"
+        f"<b>Чистая прибыль: {amount(profit)}</b>\n\n"
         f"Статус: {labels.get(row['sync_status'], row['sync_status'])}."
     )
     if row["playerok_status"] == "error" or row["holdboost_status"] == "error":
@@ -32,8 +41,9 @@ def daily_report(db, day):
     if row["sync_status"] == "partial":
         text += f"\nЗаполнить недостающее: /fix {day}"
     prev = db.get(day - timedelta(days=1))
-    if row["net_profit"] is not None and prev and prev["net_profit"] is not None:
-        delta = cents(rub(row["net_profit"]) - rub(prev["net_profit"]))
+    prev_profit = profit_after_sbp(prev["net_profit"]) if prev else None
+    if profit is not None and prev_profit is not None:
+        delta = profit - prev_profit
         text += f"\nИзменение прибыли ко вчера: {'+' if delta >= 0 else ''}{amount(delta)}"
     return text
 
@@ -64,5 +74,5 @@ def period_report(db, start: date, end: date):
         f"Playerok: {amount(totals['playerok_expense'])}\n"
         f"HoldBoost: {amount(totals['holdboost_expense'])}\n"
         f"Прочие расходы: {amount(totals['extra_expense'])}\n"
-        f"<b>Прибыль: {amount(totals['net_profit'])}</b>"
+        f"<b>Прибыль: {amount(profit_after_sbp(totals['net_profit']))}</b>"
     )
