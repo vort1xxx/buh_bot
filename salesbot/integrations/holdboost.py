@@ -10,6 +10,16 @@ import httpx
 
 from salesbot.domain import ZERO, HoldboostDay, money, timestamp
 
+ORDER_STATUS_RANKS = {
+    "PENDING": 0,
+    "PROCESSING": 1,
+    "ACTION_REQUIRED": 1,
+    "COOLDOWN": 1,
+    "PARTIAL": 2,
+    "COMPLETED": 3,
+    "FAILED": 4,
+}
+
 
 def order_timestamp(value):
     """Treat HoldBoost timestamps without an offset as Moscow local time."""
@@ -201,14 +211,6 @@ class HoldboostClient:
             if isinstance(page, BaseException):
                 raise page
         result = {}
-        ranks = {
-            "PENDING": 0,
-            "PROCESSING": 1,
-            "ACTION_REQUIRED": 1,
-            "COOLDOWN": 1,
-            "COMPLETED": 2,
-            "FAILED": 3,
-        }
         for (service, _), items in zip(sources, pages, strict=True):
             for item in items:
                 identity = (service, str(item["id"]))
@@ -226,7 +228,7 @@ class HoldboostClient:
                             order_timestamp(
                                 order.get("updated_at") or order.get("completed_at") or order["created_at"]
                             ),
-                            ranks.get(str(order["status"]).upper(), 9),
+                            ORDER_STATUS_RANKS.get(str(order["status"]).strip().upper(), 9),
                         )
 
                     if version(previous) >= version(item):
@@ -239,18 +241,11 @@ class HoldboostClient:
     async def collect(self, day, zone):
         expense, completed = ZERO, 0
         for (service, _), item in (await self._snapshot()).items():
-            status = str(item["status"]).upper()
-            if status not in {
-                "PENDING",
-                "PROCESSING",
-                "COMPLETED",
-                "FAILED",
-                "ACTION_REQUIRED",
-                "COOLDOWN",
-            }:
-                raise ValueError(f"HoldBoost: неизвестный статус {status}")
             if order_timestamp(item["created_at"]).astimezone(zone).date() != day:
                 continue
+            status = str(item["status"]).strip().upper()
+            if status not in ORDER_STATUS_RANKS:
+                raise ValueError("HoldBoost: неизвестный статус заказа за выбранный день")
             # Failed orders have undocumented refund semantics: require manual confirmation.
             if status == "FAILED":
                 raise ValueError(
@@ -259,6 +254,8 @@ class HoldboostClient:
             price = money(item["total_price"])
             if price < 0:
                 raise ValueError("HoldBoost: отрицательная стоимость заказа")
+            # PARTIAL still has an API price, but is not a completed order.
+            # The API price is not a net charge or refund ledger.
             expense += price
             completed += int(status == "COMPLETED")
         return HoldboostDay(money(expense), completed)
