@@ -78,3 +78,34 @@ async def test_duplicate_orders_compare_moscow_and_explicit_dates_consistently(s
         assert result.completed_count == 1
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("other_status, completed_count", [("PROCESSING", 0), ("COMPLETED", 1)])
+@pytest.mark.parametrize("partial_first", [True, False])
+async def test_partial_order_dedup_status_tiebreaker(settings, other_status, completed_count, partial_first):
+    settings.holdboost_api_key = SecretStr("first,second")
+
+    def respond(request):
+        is_first_key = request.headers["X-API-Key"] == "first"
+        order = {
+            "id": "same-order",
+            "total_price": "55.50",
+            "created_at": "2026-12-18T10:00:00Z",
+            "updated_at": "2026-12-18T11:00:00Z",
+            "status": "PARTIAL" if is_first_key == partial_first else other_status,
+        }
+        return httpx.Response(200, json={"items": [order], "total": 1})
+
+    client = HoldboostClient(
+        settings, httpx.AsyncClient(transport=httpx.MockTransport(respond), base_url="https://test.local")
+    )
+    try:
+        async with client.batch():
+            snapshot = await client._snapshot()
+            actual_status = snapshot[("boosts", "same-order")]["status"]
+            result = await client.collect(date(2026, 12, 18), ZoneInfo("Etc/GMT-2"))
+        assert actual_status == ("COMPLETED" if completed_count else "PARTIAL")
+        assert result.expense == Decimal("55.50")
+        assert result.completed_count == completed_count
+    finally:
+        await client.close()

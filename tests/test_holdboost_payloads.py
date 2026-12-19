@@ -98,3 +98,27 @@ async def test_html_response_has_clear_diagnostic(settings):
             await client.check_connection()
     finally:
         await client.close()
+
+
+async def test_partial_orders_keep_api_price_without_counting_as_complete(settings):
+    items = [
+        {"id": "partial", "status": "PARTIAL", "total_price": "52.35", "created_at": "2026-12-18T10:00:00Z"},
+        {"id": "completed", "status": "COMPLETED", "total_price": "20.15", "created_at": "2026-12-18T12:00:00Z"},
+        {"id": "other-day", "status": "FUTURE_STATUS", "created_at": "2026-12-19T10:00:00Z"},
+    ]
+    client = HoldboostClient(
+        settings,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"items": items, "total": 3})),
+            base_url="https://test.local",
+        ),
+    )
+    try:
+        async with client.batch():
+            result = await client.collect(date(2026, 12, 18), ZoneInfo("Etc/GMT-2"))
+            assert result.expense == Decimal("72.50")
+            assert result.completed_count == 1
+            with pytest.raises(ValueError, match="неизвестный статус"):
+                await client.collect(date(2026, 12, 19), ZoneInfo("Etc/GMT-2"))
+    finally:
+        await client.close()
