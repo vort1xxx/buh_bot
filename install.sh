@@ -169,6 +169,9 @@ configure_bot() {
         install -m 0600 "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env"
         options+=(--new)
     fi
+    if [[ ! -f $SERVICE_PATH ]]; then
+        options+=(--network-setup)
+    fi
     info "Проверяю настройки (.env)"
     "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/deploy/configure.py" "$INSTALL_DIR/.env" "${options[@]}"
     chown "root:$SERVICE_USER" "$INSTALL_DIR/.env"

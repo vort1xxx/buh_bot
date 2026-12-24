@@ -43,6 +43,7 @@ def configure_logging(settings):
         for name in (
             "telegram_bot_token",
             "telegram_proxy",
+            "telegram_api_url",
             "bot_vless_url",
             "bot_vpn_proxy",
             "playerok_token",

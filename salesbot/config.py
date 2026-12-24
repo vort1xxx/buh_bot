@@ -8,11 +8,39 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def normalize_telegram_api_url(value: str) -> str:
+    """Only a trusted HTTPS origin; tokens must never appear in the base URL."""
+    raw = value.strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or port == 0
+            or any(c.isspace() or ord(c) < 32 or c in "\\{}" for c in raw)
+        ):
+            raise ValueError
+    except ValueError:
+        raise ValueError("Telegram API URL: нужен HTTPS-адрес собственного Worker без токена и пути.") from None
+    return raw.rstrip("/")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     telegram_bot_token: SecretStr
     telegram_proxy: SecretStr = SecretStr("")
+    telegram_api_url: SecretStr = SecretStr("")
     bot_vless_url: SecretStr = SecretStr("")
     bot_vpn_proxy: SecretStr = SecretStr("")
     bot_vpn_port: int = Field(default=18089, ge=1024, le=65535)
@@ -37,6 +65,11 @@ class Settings(BaseSettings):
     initial_date: date | None = None
     catchup_batch: int = Field(default=7, ge=1, le=31)
     api_concurrency: int = Field(default=2, ge=1, le=4)
+
+    @field_validator("telegram_api_url")
+    @classmethod
+    def valid_telegram_api_url(cls, value):
+        return SecretStr(normalize_telegram_api_url(value.get_secret_value()))
 
     @field_validator("telegram_proxy")
     @classmethod

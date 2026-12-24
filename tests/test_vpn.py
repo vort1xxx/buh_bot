@@ -191,7 +191,8 @@ def test_bad_download_hash_is_rejected_before_installation(tmp_path, monkeypatch
     assert not (tmp_path / "bin/buh-xray").exists()
 
 
-def test_setup_modifies_only_dedicated_service_and_preserves_existing_node(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old_proxy", [LOCAL, "", "http://127.0.0.1:bad"])
+def test_setup_modifies_only_dedicated_service_and_preserves_existing_node(tmp_path, monkeypatch, old_proxy):
     base, units = tmp_path / "app", tmp_path / "units"
     (base / "deploy").mkdir(parents=True)
     units.mkdir()
@@ -200,7 +201,7 @@ def test_setup_modifies_only_dedicated_service_and_preserves_existing_node(tmp_p
     existing = units / "xray.service"
     existing.write_text("existing relay node: do not change")
     env = base / ".env"
-    env.write_text(f"BOT_VPN_PROXY={LOCAL}\n", encoding="utf-8")
+    env.write_text(f"BOT_VPN_PROXY={old_proxy}\n", encoding="utf-8")
     monkeypatch.setattr(vpn, "INSTALL_ROOT", base.resolve())
     monkeypatch.setattr(vpn, "SYSTEMD_ROOT", units)
     monkeypatch.setattr(vpn.platform, "system", lambda: "Linux")
@@ -209,6 +210,7 @@ def test_setup_modifies_only_dedicated_service_and_preserves_existing_node(tmp_p
     monkeypatch.setitem(sys.modules, "grp", NS(getgrnam=lambda *_: NS(gr_gid=0)))
     monkeypatch.setattr(vpn, "install_xray", lambda _: base / "bin/buh-xray")
     monkeypatch.setattr(vpn.socket, "create_connection", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(vpn.socket, "socket", lambda *a, **kw: nullcontext(NS(bind=lambda *_: None)))
     calls = []
 
     def run(command, **kwargs):
@@ -224,4 +226,9 @@ def test_setup_modifies_only_dedicated_service_and_preserves_existing_node(tmp_p
     assert ["systemctl", "restart", "buh-vpn.service"] in calls
     assert ["systemctl", "restart", "playerok-analytics.service"] not in calls
     saved = json.loads((base / "vpn/client.json").read_text())
-    assert saved["inbounds"][0]["settings"]["accounts"][0]["pass"] == "test-password"
+    password = saved["inbounds"][0]["settings"]["accounts"][0]["pass"]
+    if old_proxy == LOCAL:
+        assert password == "test-password"
+    else:
+        assert password and password != "test-password"
+        assert ["systemctl", "stop", "buh-vpn.service"] in calls

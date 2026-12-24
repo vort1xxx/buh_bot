@@ -188,12 +188,19 @@ def setup_vpn(env_file, link):
         previous = urlsplit(values.get("BOT_VPN_PROXY") or "")
         previous_port = previous.port
     except ValueError:
-        raise RuntimeError("Некорректный BOT_VPN_PROXY; удалите это поле и повторите установку.") from None
+        # Recover an interrupted setup with a stale/generated proxy value.
+        previous = urlsplit("")
+        previous_port = None
     active = (
         subprocess.run(["systemctl", "is-active", "--quiet", VPN_SERVICE], capture_output=True).returncode
         == 0
     )
-    if not active or previous.hostname != "127.0.0.1" or previous_port != port:
+    if active and (previous.hostname != "127.0.0.1" or previous_port != port):
+        # The dedicated service can still own the old port when the .env write
+        # was interrupted. Stop only that service; never touch a shared Xray.
+        systemctl("stop", VPN_SERVICE)
+        active = False
+    if not active:
         try:
             with socket.socket() as probe:
                 probe.bind(("127.0.0.1", port))
@@ -252,3 +259,20 @@ def setup_vpn(env_file, link):
         "[buh] VLESS готов: закрытый локальный прокси только для бота. Системные маршруты не менялись.",
         flush=True,
     )
+
+
+def disable_vpn_for_setup(env_file):
+    """Explicit installer choice only: stop the dedicated tunnel and retain other settings."""
+    if platform.system() != "Linux" or os.geteuid() != 0 or env_file.parent.resolve() != INSTALL_ROOT:
+        raise RuntimeError("Отключение VLESS выполняется установщиком от root на Linux VPS.")
+    dependency = SYSTEMD_ROOT / "playerok-analytics.service.d/buh-vpn.conf"
+    if dependency.is_symlink() or dependency.parent.is_symlink() or env_file.is_symlink():
+        raise RuntimeError("Настройки VLESS не должны быть символическими ссылками.")
+    active = subprocess.run(["systemctl", "is-active", "--quiet", VPN_SERVICE], capture_output=True)
+    if active.returncode == 0:
+        systemctl("stop", VPN_SERVICE)
+    dependency.unlink(missing_ok=True)
+    systemctl("daemon-reload")
+    set_key(env_file, "BOT_VLESS_URL", "", quote_mode="always")
+    set_key(env_file, "BOT_VPN_PROXY", "", quote_mode="always")
+    print("[buh] VLESS отключён; остальные параметры сохранены.", flush=True)
