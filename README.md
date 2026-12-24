@@ -28,7 +28,8 @@ curl -fsSL https://raw.githubusercontent.com/vort1xxx/buh_bot/main/install.sh | 
 - токен Telegram-бота и ваш `ADMIN_ID`;
 - строку cookies Playerok из **Cookie-Editor → Export → HeaderString**, включая `token`/`access`/`refresh` и защитные cookies. При таком импорте отдельно копировать токен Playerok не требуется. После пустого ввода можно использовать отдельный токен как альтернативу;
 - API-ключ HoldBoost с разрешением на чтение — обязательное поле;
-- User-Agent браузера и отдельный ID чата для отчётов — необязательно.
+- User-Agent браузера и отдельный ID чата для отчётов — необязательно;
+- VLESS Reality для всех API и HTTPS URL собственного Telegram Worker — необязательно, до проверок подключения.
 
 Секреты при вводе скрыты. Если токен Playerok введён отдельно, а в Cookie указаны только защитные значения, установщик объединит их в один заголовок. Уже заполненные значения сохраняются; после прерванной установки недостающие ключи запрашиваются повторно.
 
@@ -51,6 +52,10 @@ curl -fsSL https://raw.githubusercontent.com/vort1xxx/buh_bot/main/install.sh | 
 ```bash
 curl -I --connect-timeout 10 --max-time 20 https://api.telegram.org
 ```
+
+### Telegram API через собственный Cloudflare Worker (опционально)
+
+При новой установке и повторе незавершённой установки после ввода учётных данных установщик предлагает VLESS Reality для всех API, а также HTTPS-адрес своего Worker для Telegram. Нажмите Enter, чтобы пропустить ненужный вариант. Если Telegram недоступен, можно в том же установщике ввести свой HTTPS Worker, HTTP-прокси или VLESS. Worker получает токен бота в запросах — используйте только свой доверенный адрес и не включайте логи запросов. Пример настройки в `.env`: `TELEGRAM_API_URL=https://tg-proxy.example.workers.dev`. Оставьте пустым для официального API. При включённом VLESS все API, включая Worker, используют выделенный Xray. Прямой доступ к GitHub и репозиториям пакетов для установки зависимостей всё равно необходим.
 
 ### VLESS Reality только для бота
 

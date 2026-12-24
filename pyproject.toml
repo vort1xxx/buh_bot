@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "playerok-daily-analytics"
-version = "1.1.8"
+version = "1.1.9"
 description = "Daily Playerok and HoldBoost analytics for Telegram"
 requires-python = ">=3.11"
 dependencies = [
