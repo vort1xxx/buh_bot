@@ -4,6 +4,7 @@ import re
 
 import httpx
 from aiogram.exceptions import (
+    TelegramForbiddenError,
     TelegramNetworkError,
     TelegramNotFound,
     TelegramRetryAfter,
@@ -43,7 +44,18 @@ async def check_telegram(settings):
         await bot.get_me(request_timeout=min(settings.request_timeout, 15))
     except TelegramUnauthorizedError:
         raise ConnectionCheckError("Неверный или отозванный токен Telegram-бота.") from None
+    except TelegramForbiddenError:
+        if settings.telegram_api_url.get_secret_value():
+            raise ConnectionCheckError(
+                "Telegram API Worker отклонил запрос (403). Проверьте секрет BOT_TOKEN своего Worker.",
+                can_try_proxy=True,
+            ) from None
+        raise ConnectionCheckError("Telegram отклонил доступ к боту (403). Проверьте токен.") from None
     except TelegramNotFound:
+        if settings.telegram_api_url.get_secret_value():
+            raise ConnectionCheckError(
+                "Telegram API Worker вернул HTTP 404. Проверьте URL и токен Worker.", can_try_proxy=True
+            ) from None
         raise ConnectionCheckError("Telegram вернул 404. Проверьте токен от BotFather.") from None
     except TelegramRetryAfter as exc:
         raise ConnectionCheckError(
@@ -144,9 +156,13 @@ async def check_holdboost(settings):
         ) from None
     except HoldboostResponseError as exc:
         raise ConnectionCheckError(str(exc)) from None
-    except (httpx.RequestError, ValueError):
+    except httpx.RequestError:
         raise ConnectionCheckError(
-            "Не удалось прочитать заказы HoldBoost. Проверьте сеть, ключ и адрес API."
+            "Нет соединения с HoldBoost. Проверьте сеть или настройте VLESS.", can_try_proxy=True
+        ) from None
+    except ValueError:
+        raise ConnectionCheckError(
+            "Не удалось прочитать заказы HoldBoost. Проверьте ключ и адрес API."
         ) from None
     finally:
         await client.close()
