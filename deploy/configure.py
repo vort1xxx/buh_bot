@@ -3,7 +3,9 @@
 import argparse
 import asyncio
 import getpass
+import subprocess
 import sys
+import warnings
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -11,9 +13,9 @@ from aiogram.utils.token import TokenValidationError, validate_token
 from dotenv import dotenv_values, set_key
 from pydantic import ValidationError
 
-from salesbot.config import Settings
+from salesbot.config import Settings, normalize_telegram_api_url
 from salesbot.healthcheck import ConnectionCheckError, check_holdboost, check_playerok, check_telegram
-from salesbot.vpn import parse_vless, setup_vpn
+from salesbot.vpn import disable_vpn_for_setup, parse_vless, setup_vpn
 
 
 def normalize_token(value):
@@ -118,7 +120,9 @@ def terminal_prompt(label, secret=False):
             open("/dev/tty", "w", encoding="utf-8", buffering=1) as terminal_output,
         ):
             if secret:
-                value = getpass.getpass(label, stream=terminal_output)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    value = getpass.getpass(label, stream=terminal_output)
             else:
                 terminal_output.write(label)
                 # Line buffering does not flush a prompt without a newline.
@@ -130,7 +134,7 @@ def terminal_prompt(label, secret=False):
             terminal_output.write("\n")
             terminal_output.flush()
             return value.strip()
-    except (OSError, EOFError) as exc:
+    except (OSError, EOFError, getpass.GetPassWarning) as exc:
         raise RuntimeError("Нет терминала для ввода. Заполните .env и повторите установку.") from exc
 
 
@@ -230,11 +234,74 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
     return settings
 
 
-def verify_connections(path: Path, prompt=terminal_prompt, checks=None, vpn_setup=None):
+def has_terminal():
+    try:
+        with open("/dev/tty", encoding="utf-8") as terminal:
+            return terminal.isatty()
+    except OSError:
+        return False
+
+
+def configure_network_options(path: Path, prompt=terminal_prompt):
+    """Collect optional transports before the first live API request.
+
+    Keep configured values on repeat installs; the actual VPN setup and API
+    verification are handled immediately afterward by verify_connections.
+    """
+    values = dotenv_values(path)
+    if not values.get("BOT_VLESS_URL"):
+        while True:
+            raw = prompt("VLESS Reality для всех API (ввод скрыт; Enter — без VLESS): ", True)
+            if not raw:
+                break
+            try:
+                parse_vless(raw)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr, flush=True)
+                continue
+            set_key(path, "BOT_VLESS_URL", raw, quote_mode="always")
+            break
+    if not values.get("TELEGRAM_API_URL"):
+        while True:
+            raw = prompt(
+                "URL своего Telegram API Worker (HTTPS; Enter — официальный Telegram API): ", False
+            )
+            if not raw:
+                break
+            try:
+                base = normalize_telegram_api_url(raw)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr, flush=True)
+                continue
+            set_key(path, "TELEGRAM_API_URL", base, quote_mode="always")
+            break
+
+
+def prepare_vpn_with_retry(path, link, prompt, vpn_setup, vpn_off):
+    """An interrupted or invalid VPN setup must not require editing .env manually."""
+    while True:
+        if link == "vless=-":
+            vpn_off(path)
+            return
+        try:
+            parse_vless(link)
+            vpn_setup(path, link)
+            return
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+            # Never include the raw exception or pasted URI; it may contain a secret.
+            print("[buh] Не удалось подготовить VLESS. Проверьте ссылку и доступность Xray.",
+                  file=sys.stderr, flush=True)
+        link = prompt("Новая VLESS-ссылка (ввод скрыт), vless=- — без VLESS; Enter — прервать установку: ", True)
+        if not link:
+            raise RuntimeError("VLESS не настроен. Установка остановлена; данные сохранены.")
+
+
+def verify_connections(path: Path, prompt=terminal_prompt, checks=None, vpn_setup=None, *, vpn_off=None, _prepared=False):
     vpn_setup = vpn_setup or setup_vpn
+    vpn_off = vpn_off or disable_vpn_for_setup
     configured_vless = dotenv_values(path).get("BOT_VLESS_URL")
-    if configured_vless:
-        vpn_setup(path, configured_vless)
+    if configured_vless and not _prepared:
+        prepare_vpn_with_retry(path, configured_vless, prompt, vpn_setup, vpn_off)
     checks = checks or (
         ("Telegram", check_telegram),
         ("Playerok", check_playerok),
@@ -253,36 +320,44 @@ def verify_connections(path: Path, prompt=terminal_prompt, checks=None, vpn_setu
                         f"Проверка {source} не пройдена. Исправьте .env и повторите установку."
                     ) from None
                 proxy_field = {"Telegram": "TELEGRAM_PROXY", "Playerok": "PLAYEROK_PROXY"}.get(source)
-                if not proxy_field:
-                    raise RuntimeError(f"Для {source} не настроен ввод прокси.") from None
                 print(
                     "Прокси может помочь при сетевой блокировке."
                     + (" Также проверьте актуальность cookies." if source == "Playerok" else ""),
                     flush=True,
                 )
                 while True:
+                    alternatives = (
+                        f"HTTP-прокси для {source}: http://login:password@IP:PORT; " if proxy_field else ""
+                    )
+                    if source == "Telegram":
+                        alternatives += "HTTPS URL своего Worker или api=- для официального Telegram API; "
                     raw = prompt(
-                        f"HTTP-прокси для {source} (ввод скрыт): http://login:password@IP:PORT; "
-                        "либо VLESS Reality-ссылка для всех API бота. "
-                        "«-» — попробовать без прокси; Enter — прервать установку: ",
-                        True,
+                        alternatives + "VLESS Reality-ссылка для всех API бота, vless=- — отключить VLESS. "
+                        "«-» — попробовать без HTTP-прокси; Enter — прервать установку (ввод скрыт): ", True
                     )
                     if not raw:
                         raise RuntimeError(
                             f"Проверка {source} не завершена. Настройки сохранены; сервис не запускается."
                         )
                     try:
-                        if raw.replace("\\:", ":").startswith("vless://"):
-                            parse_vless(raw)
-                            vpn_setup(path, raw)
-                            # Recheck every API after switching the bot's transport.
+                        if raw.replace("\\:", ":").startswith("vless://") or raw == "vless=-":
+                            prepare_vpn_with_retry(path, raw, prompt, vpn_setup, vpn_off)
+                            # Recheck every API after each switch; retain the real
+                            # setup function for a later retry with a different link.
                             return verify_connections(
-                                path, prompt=prompt, checks=checks, vpn_setup=lambda *_: None
+                                path, prompt=prompt, checks=checks, vpn_setup=vpn_setup,
+                                vpn_off=vpn_off, _prepared=True
                             )
+                        if source == "Telegram" and (raw.startswith("https://") or raw == "api=-"):
+                            custom = "" if raw == "api=-" else normalize_telegram_api_url(raw)
+                            set_key(path, "TELEGRAM_API_URL", custom, quote_mode="always")
+                            break
+                        if not proxy_field:
+                            raise ValueError("Для HoldBoost используйте VLESS Reality-ссылку.")
                         if settings.bot_vless_url.get_secret_value():
                             raise ValueError(
                                 "Для бота включён VLESS. Введите новую VLESS-ссылку; "
-                                "для явного отключения удалите BOT_VLESS_URL из .env."
+                                "для явного отключения введите vless=-."
                             )
                         proxy = "" if raw == "-" else proxy_url(raw)
                     except ValueError as error:
@@ -302,9 +377,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("env_file", type=Path)
     parser.add_argument("--new", action="store_true")
+    parser.add_argument("--network-setup", action="store_true")
     args = parser.parse_args()
     try:
         configure(args.env_file, fresh=args.new)
+        if (args.new or args.network_setup) and has_terminal():
+            configure_network_options(args.env_file)
         verify_connections(args.env_file)
     except ValidationError as exc:
         fields = ", ".join(".".join(map(str, item["loc"])) for item in exc.errors(include_input=False))
