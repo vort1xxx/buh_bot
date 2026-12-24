@@ -226,7 +226,7 @@ main() {
     create_service
     install_updater
     info "Установка завершена. Отправьте /start своему Telegram-боту."
-    printf '\n  buh start      — запустить\n  buh stop       — остановить\n  buh restart    — перезапустить\n  buh status     — состояние\n  buh log        — журнал бота (Ctrl+C — выход)\n  buh update     — проверить обновления сейчас\n  buh update-log — журнал обновлений\n\n'
+    printf '\n  buh start      — запустить\n  buh stop       — остановить\n  buh restart    — перезапустить\n  buh status     — состояние\n  buh log        — журнал бота (Ctrl+C — выход)\n  buh update     — проверить обновления сейчас\n  buh update-log — журнал обновлений\n  buh vless      — установить/заменить VLESS\n  buh vless status — статус VLESS\n  buh vless off  — отключить VLESS\n\n'
 }
 
 if [[ -z ${BASH_SOURCE[0]:-} || ${BASH_SOURCE[0]} == "$0" ]]; then
