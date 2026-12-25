@@ -2,7 +2,7 @@
 from unittest.mock import AsyncMock
 
 import pytest
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import ClientDecodeError, TelegramForbiddenError
 from aiogram.methods import GetMe
 from dotenv import dotenv_values, set_key
 from pydantic import SecretStr, ValidationError
@@ -160,3 +160,46 @@ def test_initial_vpn_failure_can_be_replaced_without_editing_env(tmp_path, capsy
     result = capsys.readouterr()
     assert "secret-should-not-leak" not in result.out + result.err
     assert dotenv_values(env)["BOT_VLESS_URL"] == replacement
+
+
+@pytest.mark.parametrize("body", ["Forbidden", b"Forbidden", "403 Forbidden", "<html>private-response-secret</html>"])
+async def test_worker_plain_text_or_html_can_be_reconfigured(settings, monkeypatch, capsys, body):
+    settings.telegram_api_url = SecretStr(WORKER)
+    from types import SimpleNamespace
+    error = ClientDecodeError("Failed to decode object", ValueError("private-decoder-secret"), body)
+    bot = SimpleNamespace(get_me=AsyncMock(side_effect=error), session=SimpleNamespace(close=AsyncMock()))
+    monkeypatch.setattr("salesbot.healthcheck.create_bot", lambda _: bot)
+    with pytest.raises(ConnectionCheckError) as caught:
+        await check_telegram(settings)
+    assert caught.value.can_try_proxy
+    diagnostic = str(caught.value)
+    assert "api=-" in diagnostic
+    assert "private-response-secret" not in diagnostic
+    assert "private-decoder-secret" not in diagnostic
+    assert "BOT_TOKEN" in diagnostic if body in ("Forbidden", b"Forbidden", "403 Forbidden") else True
+    bot.session.close.assert_awaited_once()
+    result = capsys.readouterr()
+    assert "private-decoder-secret" not in result.out + result.err
+
+
+def test_worker_plain_forbidden_can_switch_to_official_api_without_losing_vless(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    env = make_env(tmp_path)
+    set_key(env, "TELEGRAM_API_URL", WORKER)
+    set_key(env, "BOT_VLESS_URL", LINK)
+    events = []
+    def setup(path, link):
+        assert link == LINK
+        set_key(path, "BOT_VPN_PROXY", LOCAL)
+    def create(settings):
+        events.append((settings.telegram_api_url.get_secret_value(), settings.proxy_for("Telegram")))
+        exc = ClientDecodeError("Failed to decode object", ValueError("bad JSON"), "Forbidden")
+        return SimpleNamespace(
+            get_me=AsyncMock(side_effect=exc if settings.telegram_api_url.get_secret_value() else None),
+            session=SimpleNamespace(close=AsyncMock()),
+        )
+    monkeypatch.setattr("salesbot.healthcheck.create_bot", create)
+    installer.verify_connections(env, checks=(("Telegram", check_telegram),), prompt=lambda *_: "api=-", vpn_setup=setup)
+    assert events == [(WORKER, LOCAL), ("", LOCAL)]
+    assert dotenv_values(env)["BOT_VLESS_URL"] == LINK
+    assert dotenv_values(env)["TELEGRAM_API_URL"] == ""
