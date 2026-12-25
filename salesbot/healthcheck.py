@@ -4,6 +4,7 @@ import re
 
 import httpx
 from aiogram.exceptions import (
+    ClientDecodeError,
     TelegramForbiddenError,
     TelegramNetworkError,
     TelegramNotFound,
@@ -57,6 +58,30 @@ async def check_telegram(settings):
                 "Telegram API Worker вернул HTTP 404. Проверьте URL и токен Worker.", can_try_proxy=True
             ) from None
         raise ConnectionCheckError("Telegram вернул 404. Проверьте токен от BotFather.") from None
+    except ClientDecodeError as exc:
+        # A Worker or another HTTPS intermediary may return plain text/HTML
+        # instead of Telegram JSON. aiogram then raises ClientDecodeError (not
+        # TelegramForbiddenError), even for a normal plain-text HTTP 403.
+        # Do not log the body or underlying decoder exception; either can echo secrets.
+        body = exc.data
+        if isinstance(body, bytes):
+            body = body[:120].decode("utf-8", errors="replace")
+        forbidden = isinstance(body, str) and body.strip().casefold() in {"forbidden", "403 forbidden"}
+        if settings.telegram_api_url.get_secret_value():
+            reason = (
+                "Telegram API Worker ответил текстом Forbidden. Проверьте BOT_TOKEN Worker: "
+                "он должен совпадать с токеном именно этого бота. "
+                if forbidden else "Telegram API Worker вернул некорректный ответ вместо Telegram JSON. "
+            )
+            raise ConnectionCheckError(
+                reason + "Введите другой URL или api=- для официального Telegram API.", can_try_proxy=True
+            ) from None
+        if forbidden:
+            raise ConnectionCheckError(
+                "Соединение с Telegram вернуло Forbidden вместо Telegram JSON. Проверьте маршрут и прокси.",
+                can_try_proxy=True,
+            ) from None
+        raise ConnectionCheckError("Telegram вернул некорректный ответ; проверьте доступность API.") from None
     except TelegramRetryAfter as exc:
         raise ConnectionCheckError(
             f"Telegram ограничил запросы. Повторите через {exc.retry_after} секунд."
