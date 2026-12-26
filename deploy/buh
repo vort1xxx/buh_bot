@@ -4,7 +4,7 @@ set -Eeuo pipefail
 SERVICE="playerok-analytics.service"
 
 usage() {
-    printf 'Использование: buh {start|stop|restart|status|log|update|update-log|vless [set|status|off]|import ARCHIVE}\n'
+    printf 'Использование: buh {start|stop|restart|status|log|update|update-log|vless [set|status|off]|import ARCHIVE|api-key}\n'
 }
 
 privileged() {
@@ -17,6 +17,12 @@ privileged() {
         return 1
     fi
 }
+
+if [[ "${1:-}" == api-key ]]; then
+    (( $# == 1 )) || { usage >&2; exit 2; }
+    privileged /opt/playerok-analytics/.venv/bin/python -I -m salesbot.playerok_key_cli
+    exit $?
+fi
 
 if [[ "${1:-}" == import ]]; then
     (( $# == 2 )) || { usage >&2; exit 2; }

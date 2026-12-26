@@ -11,9 +11,9 @@ from urllib.parse import urlsplit
 
 from aiogram.utils.token import TokenValidationError, validate_token
 from dotenv import dotenv_values, set_key
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
-from salesbot.config import Settings, normalize_telegram_api_url
+from salesbot.config import Settings, normalize_playerok_api_key, normalize_telegram_api_url
 from salesbot.healthcheck import ConnectionCheckError, check_holdboost, check_playerok, check_telegram
 from salesbot.vpn import disable_vpn_for_setup, parse_vless, setup_vpn
 
@@ -161,46 +161,34 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
             print("ADMIN_ID должен быть положительным целым числом.", file=sys.stderr)
         else:
             changes["ADMIN_ID"] = admin
-    playerok_token = values.get("PLAYEROK_TOKEN") or ""
-    cookies = values.get("PLAYEROK_COOKIES") or ""
-    credentials_missing = not playerok_token and not has_auth_cookies(cookies)
-    while True:
-        # Always offer browser cookies during initial setup, even with a token.
-        if not cookies and (template or credentials_missing):
-            cookies = prompt(
-                "Откройте Playerok → Cookie-Editor → Export → HeaderString.\n"
-                "Вставьте HeaderString целиком (ввод скрыт; Enter — использовать отдельный токен): ",
-                True,
+    malformed_key = False
+    try:
+        playerok_key = normalize_playerok_api_key(values.get("PLAYEROK_API_KEY") or "")
+    except ValueError:
+        playerok_key = ""
+        malformed_key = True
+        print("Сохранён неверный формат API-ключа Playerok. Введите новый.", file=sys.stderr)
+    old_auth = bool(values.get("PLAYEROK_TOKEN") or has_auth_cookies(values.get("PLAYEROK_COOKIES") or ""))
+    # Existing cookie installations keep working until the operator explicitly
+    # migrates with buh api-key. New and resumed empty installs require the key.
+    if playerok_key:
+        if playerok_key != values.get("PLAYEROK_API_KEY"):
+            changes["PLAYEROK_API_KEY"] = playerok_key
+    elif fresh or malformed_key or not old_auth:
+        while not playerok_key:
+            raw = prompt(
+                "API-ключ Playerok (https://playerok.com/api-keys; ввод скрыт): ", True
             )
-        try:
-            cookies = cookie_header(cookies)
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            cookies = ""
-            # A bad pasted header must be entered again, even on a resumed installation.
-            template = True
-            continue
-        if has_auth_cookies(cookies):
-            break
-        if not playerok_token:
-            playerok_token = prompt(
-                "Токен сессии Playerok (альтернатива HeaderString; Enter — повторить импорт cookies): ", True
-            )
-            if playerok_token:
-                changes["PLAYEROK_TOKEN"] = playerok_token
-        if playerok_token:
-            break
-        print(
-            "HeaderString должен содержать cookie token, access или refresh, либо укажите отдельный токен.",
-            file=sys.stderr,
-        )
-        cookies = ""
-    if cookies:
-        # Account(cookies=...) ignores a separately supplied token when the header is nonempty.
-        if playerok_token and not has_auth_cookies(cookies):
-            cookies = f"token={playerok_token}; {cookies}"
-        if cookies != values.get("PLAYEROK_COOKIES"):
-            changes["PLAYEROK_COOKIES"] = cookies
+            try:
+                playerok_key = normalize_playerok_api_key(raw)
+                if not playerok_key:
+                    raise ValueError
+            except ValueError:
+                print("Введите действительный API-ключ Playerok без пробелов.", file=sys.stderr)
+                continue
+        changes["PLAYEROK_API_KEY"] = playerok_key
+    else:
+        print("Сохранена прежняя авторизация. Для перехода на API-ключ: sudo buh api-key", flush=True)
     key = values.get("HOLDBOOST_API_KEY") or ""
     while not key:
         key = prompt(
@@ -212,7 +200,6 @@ def configure(path: Path, fresh=False, prompt=terminal_prompt):
             print("Введите API-ключ HoldBoost.", file=sys.stderr)
     if fresh:
         for name, label in (
-            ("PLAYEROK_USER_AGENT", "User-Agent браузера Playerok (Enter — стандартный): "),
             ("REPORT_CHAT_ID", "ID чата для отчётов (Enter — отправлять администратору): "),
         ):
             if values.get(name):
@@ -308,13 +295,35 @@ def verify_connections(path: Path, prompt=terminal_prompt, checks=None, vpn_setu
         ("HoldBoost", check_holdboost),
     )
     for source, check in checks:
+        pending_playerok_key = None
         while True:
             settings = Settings(_env_file=path)
+            if pending_playerok_key is not None:
+                settings = settings.model_copy(update={"playerok_api_key": SecretStr(pending_playerok_key)})
             print(f"[buh] Проверяю подключение: {source}…", flush=True)
             try:
                 updates = asyncio.run(check(settings)) or {}
             except ConnectionCheckError as exc:
                 print(f"[buh] {source}: {exc}", file=sys.stderr, flush=True)
+                if source == "Playerok" and exc.can_replace_playerok_key:
+                    while True:
+                        raw = prompt(
+                            "Новый API-ключ Playerok (https://playerok.com/api-keys; "
+                            "ввод скрыт; Enter — прервать установку): ", True
+                        )
+                        if not raw:
+                            raise RuntimeError(
+                                "API-ключ Playerok не принят. Предыдущие настройки сохранены."
+                            ) from None
+                        try:
+                            pending_playerok_key = normalize_playerok_api_key(raw)
+                            if not pending_playerok_key:
+                                raise ValueError
+                        except ValueError:
+                            print("Введите API-ключ Playerok, а не cookie или токен браузера.", file=sys.stderr)
+                            continue
+                        break
+                    continue
                 if not exc.can_try_proxy:
                     raise RuntimeError(
                         f"Проверка {source} не пройдена. Исправьте .env и повторите установку."
@@ -322,7 +331,7 @@ def verify_connections(path: Path, prompt=terminal_prompt, checks=None, vpn_setu
                 proxy_field = {"Telegram": "TELEGRAM_PROXY", "Playerok": "PLAYEROK_PROXY"}.get(source)
                 print(
                     "Прокси может помочь при сетевой блокировке."
-                    + (" Также проверьте актуальность cookies." if source == "Playerok" else ""),
+                    + (" Также проверьте срок действия API-ключа." if source == "Playerok" else ""),
                     flush=True,
                 )
                 while True:
@@ -366,8 +375,11 @@ def verify_connections(path: Path, prompt=terminal_prompt, checks=None, vpn_setu
                     set_key(path, proxy_field, proxy, quote_mode="always")
                     break
             else:
-                # Playerok may refresh/rotate session cookies during the probe.
-                if updates.get("PLAYEROK_COOKIES"):
+                # Commit a replacement key only after read-only verification.
+                if pending_playerok_key is not None:
+                    set_key(path, "PLAYEROK_API_KEY", pending_playerok_key, quote_mode="always")
+                # Only old installations can receive rotated browser cookies.
+                if not settings.playerok_api_key.get_secret_value() and updates.get("PLAYEROK_COOKIES"):
                     set_key(path, "PLAYEROK_COOKIES", updates["PLAYEROK_COOKIES"], quote_mode="always")
                 print(f"[buh] {source}: подключение успешно.", flush=True)
                 break
