@@ -39,7 +39,7 @@ def daily_report(db, day):
     if row["playerok_status"] == "error" or row["holdboost_status"] == "error":
         text += "\n⚠️ Последнее обновление API не удалось; прежние успешные данные сохранены."
     if row["sync_status"] == "partial":
-        text += f"\nЗаполнить недостающее: /fix {day}"
+        text += f"\nЗаполнить недостающее: «✏️ Исправить день» → {day}"
     prev = db.get(day - timedelta(days=1))
     prev_profit = profit_after_sbp(prev["net_profit"]) if prev else None
     if profit is not None and prev_profit is not None:

@@ -8,7 +8,7 @@ from pathlib import Path
 from aiogram import Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -18,7 +18,7 @@ from salesbot.integrations.holdboost import HoldboostClient
 from salesbot.integrations.playerok import PlayerokClient
 from salesbot.logging_setup import configure_logging
 from salesbot.service import AnalyticsService
-from salesbot.telegram import build_router
+from salesbot.telegram import build_router, menu_commands
 from salesbot.telegram_transport import create_bot
 
 
@@ -102,29 +102,7 @@ async def main():
     scheduler.add_job(service.scheduled, "interval", minutes=5, id="catchup", coalesce=True, max_instances=1)
     startup_task = None
     try:
-        await bot.set_my_commands(
-            [
-                BotCommand(command=cmd, description=label)
-                for cmd, label in (
-                    ("start", "Главное меню"),
-                    ("report", "Собрать вчера"),
-                    ("refresh", "Обновить вчера"),
-                    ("today", "Сегодня"),
-                    ("yesterday", "Вчера"),
-                    ("week", "7 дней"),
-                    ("month", "30 дней"),
-                    ("stats", "Статистика"),
-                    ("audit", "Сверить продажи и выплаты"),
-                    ("balance", "Баланс Playerok"),
-                    ("add_expense", "Добавить расход"),
-                    ("fix", "Исправить суммы"),
-                    ("settings", "Настройки"),
-                    ("export", "Экспорт CSV"),
-                    ("errors", "Последние ошибки"),
-                    ("cancel", "Отменить ввод"),
-                )
-            ]
-        )
+        await bot.set_my_commands(menu_commands())
         scheduler.start()
         startup_task = asyncio.create_task(service.startup())
         await dispatcher.start_polling(bot, close_bot_session=False, tasks_concurrency_limit=4)

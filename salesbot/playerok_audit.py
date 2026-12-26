@@ -84,7 +84,7 @@ def audit_report(audit, db, start, end):
     if len(missing) == 1 and not different:
         text += f"Загрузить этот день — /refresh {missing[0]}"
     elif missing or different:
-        text += f"Для пересбора: /set duplicate_mode update, затем /backfill {start} {end}."
+        text += f"Для пересбора: «⚙️ Настройки» → «Режим дубликатов» → update, затем /backfill {start} {end}."
     else:
         text += "Сохранённая выручка и количество продаж совпадают со свежей историей API."
     return text
