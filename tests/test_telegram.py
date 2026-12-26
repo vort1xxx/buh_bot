@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendDocument, SendMessage
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendDocument, SendMessage, SetMyCommands
 from aiogram.types import CallbackQuery, Chat, Message, MessageEntity, Update, User
 
 from salesbot.domain import HoldboostDay, PlayerokDay
 from salesbot.service import AnalyticsService
-from salesbot.telegram import build_router
+from salesbot.telegram import MENU, build_router, menu_commands
 
 
 class LocalSession(BaseSession):
@@ -24,7 +24,7 @@ class LocalSession(BaseSession):
 
     async def make_request(self, bot, method, timeout=None):
         self.calls.append(method)
-        if isinstance(method, AnswerCallbackQuery):
+        if isinstance(method, (AnswerCallbackQuery, SetMyCommands)):
             return True
         return Message.model_validate(
             {
@@ -278,7 +278,75 @@ async def test_start_shows_the_keyboard_without_help_and_help_command_still_work
         for row in session.calls[-1].reply_markup.keyboard
         for button in row
     )
-    assert "/balance" in (await send("/help"))[-1]
+    help_text = (await send("/help"))[-1]
+    assert all(button.text in help_text for row in MENU.keyboard for button in row)
+    assert all(f"/{command.command}" in help_text for command in menu_commands())
+    for redundant in (
+        "today", "yesterday", "week", "month", "all", "stats", "balance",
+        "add_expense", "fix", "settings", "set", "export", "errors",
+    ):
+        import re
+        assert not re.search(rf"/{redundant}\b", help_text)
+    assert "/report YYYY-MM-DD" in help_text
+    assert "/refresh YYYY-MM-DD" in help_text
+
+
+async def test_startup_replaces_telegram_command_picker_without_button_duplicates(settings, monkeypatch):
+    from salesbot import main
+
+    session = LocalSession()
+    bot = Bot(settings.telegram_bot_token.get_secret_value(), session=session)
+    monkeypatch.setattr(main, "Settings", lambda: settings)
+    monkeypatch.setattr(main, "configure_logging", lambda _: str)
+    monkeypatch.setattr(main, "create_bot", lambda *args, **kwargs: bot)
+    monkeypatch.setattr(main, "HoldboostClient", lambda _: AsyncMock())
+    monkeypatch.setattr(main, "PlayerokClient", lambda _: AsyncMock())
+    monkeypatch.setattr(main.AnalyticsService, "startup", AsyncMock())
+    monkeypatch.setattr(main.Dispatcher, "start_polling", AsyncMock())
+    monkeypatch.setattr(main.os, "umask", lambda _: None)
+    monkeypatch.setattr("sys.argv", ["sales-bot"])
+
+    await main.main()
+    registrations = [call for call in session.calls if isinstance(call, SetMyCommands)]
+    assert len(registrations) == 1
+    assert registrations[0].scope is None
+    assert registrations[0].language_code is None
+    assert [command.command for command in registrations[0].commands] == [
+        "start", "help", "expenses", "delete_expense", "clear_overrides", "backfill", "audit", "cancel"
+    ]
+
+
+@pytest.mark.parametrize(("label", "force"), [("📊 Собрать отчёт", False), ("🔄 Обновить", True)])
+async def test_collect_buttons_work_without_slash_command_picker(telegram, label, force):
+    send, session = telegram
+    service = session.service
+    service.today = lambda: date(2026, 12, 14)
+    service.collect = AsyncMock()
+    await send(label)
+    service.collect.assert_awaited_once_with(date(2026, 12, 13), force=force)
+
+
+async def test_expense_fix_settings_and_error_buttons_still_work(telegram, db):
+    send, session = telegram
+    await send("➕ Расход")
+    await send("2026-12-05 25 реклама")
+    assert db.get("2026-12-05")["extra_expense"] == 2500
+
+    await send("✏️ Исправить день")
+    await send("2026-12-05")
+    for value in ("10", "100", "2", "20", "0"):
+        await send(value)
+    assert db.get("2026-12-05")["revenue"] == 10000
+
+    await send("⚙️ Настройки")
+    await session.click("setting:report_time")
+    await send("15:45")
+    assert db.setting("report_time") == "15:45"
+    await send("⚙️ Настройки")
+    await session.click("setting:duplicate_mode")
+    await send("skip")
+    assert db.setting("duplicate_mode") == "skip"
+    assert (await send("⚠️ Ошибки"))[-1] == "Ошибок пока нет."
 
 
 async def test_stats_button_shows_saved_report_before_refresh_and_edits_it(telegram, db):
@@ -374,7 +442,7 @@ async def test_stats_keeps_available_data_when_source_fails(telegram, db, has_sa
     service.playerok.collect_days.side_effect = RuntimeError("unavailable")
     text = (await send("/month"))[-1]
     assert "Не удалось полностью обновить" in text
-    assert "/errors" in text
+    assert "⚠️ Ошибки" in text
     if has_saved:
         assert "Выручка: 94.00 ₽" in text
     else:
