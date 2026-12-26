@@ -257,7 +257,7 @@ def run_import(path):
                             os.chown(sidecar, owner.st_uid, owner.st_gid)
                 if active:
                     subprocess.run(["systemctl", "start", SERVICE], check=True)
-    print("Готово. В Telegram отправьте /all.")
+    print("Готово. В Telegram выберите «Статистика» → «Всё время».")
 
 
 def main():

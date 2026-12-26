@@ -9,6 +9,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    BotCommand,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
@@ -33,6 +34,25 @@ MENU = ReplyKeyboardMarkup(
     ],
     resize_keyboard=True,
 )
+
+
+# Keep Telegram's slash-command picker for actions that are not already
+# reachable through the reply keyboard or its inline submenus.
+# Older commands remain registered as handlers for existing clients/scripts.
+def menu_commands() -> list[BotCommand]:
+    return [
+        BotCommand(command=cmd, description=label)
+        for cmd, label in (
+            ("start", "Главное меню"),
+            ("help", "Помощь"),
+            ("expenses", "Список расходов с ID"),
+            ("delete_expense", "Удалить расход по ID"),
+            ("clear_overrides", "Снять ручные корректировки"),
+            ("backfill", "Собрать историю за диапазон"),
+            ("audit", "Сверить продажи и выплаты"),
+            ("cancel", "Отменить ввод"),
+        )
+    ]
 
 
 def periods(prefix):
@@ -74,30 +94,34 @@ FIELDS = [
     ("revenue", "Сумма продаж Playerok без возвратов, ₽ (может быть отрицательной)"),
     ("operation_count", "Количество учтённых операций (целое число)"),
     ("holdboost_expense", "Расходы HoldBoost, ₽"),
-    ("extra_adjustment", "Дополнительные расходы, ₽, сверх уже добавленных через /add_expense"),
+    ("extra_adjustment", "Дополнительные расходы, ₽, сверх уже добавленных через кнопку «➕ Расход»"),
 ]
 
 HELP = (
     "<b>Управление аналитикой</b>\n"
-    "/report [дата] — собрать день (по умолчанию вчера)\n"
-    "/refresh [дата] — обновить вопреки режиму skip\n"
-    "/today, /yesterday — сохранённый отчёт\n"
-    "/stats, /week, /month, /all — статистика за период\n"
-    "/balance — доступный баланс, продажи в процессе и заморозка\n"
-    "/add_expense — добавить расход\n"
+    "<b>Кнопки меню</b>\n"
+    "📊 Собрать отчёт — собрать вчерашний день\n"
+    "🔄 Обновить — принудительно обновить вчерашний день, даже в режиме skip\n"
+    "📈 Статистика — сегодня, вчера, 7 дней, 30 дней или всё время\n"
+    "💰 Баланс — доступный баланс, продажи в процессе и заморозка\n"
+    "➕ Расход — добавить расход\n"
+    "✏️ Исправить день — пошагово исправить дневные суммы\n"
+    "⚙️ Настройки — время отчёта, режим дубликатов, экспорт CSV\n"
+    "⚠️ Ошибки — последние ошибки\n\n"
+    "<b>Дополнительные команды</b>\n"
+    "/start — открыть главное меню\n"
+    "/help — помощь\n"
+    "/report YYYY-MM-DD — собрать конкретный день с учётом режима дубликатов\n"
+    "/refresh YYYY-MM-DD — принудительно пересобрать конкретный день\n"
     "/expenses [дата] — расходы с ID\n"
     "/delete_expense ID — удалить ошибочный расход\n"
-    "/fix [дата] — пошагово исправить дневные суммы\n"
     "/clear_overrides дата — убрать ручные корректировки\n"
     "/backfill начало конец — собрать до 31 дня истории\n"
     "/audit начало конец — сверить продажи и выплаты с API\n"
-    "/settings — настройки; /set ключ значение — изменить\n"
-    "/export — CSV; /errors — последние ошибки\n"
     "/cancel — отменить ввод\n\n"
     "Даты: YYYY-MM-DD. Неделя и месяц — последние 7 и 30 календарных дней, включая сегодня. "
     "Выручка — сумма продаж по данным Playerok без возвратов и повторного вычета комиссии. "
-    "«Всё время» означает собранную историю. Сегодняшний отчёт предварительный. "
-    "Для нового сбора используйте /report."
+    "«Всё время» означает собранную историю. Сегодняшний отчёт предварительный."
 )
 
 
@@ -164,7 +188,7 @@ def build_router(service, db, settings, reschedule):
         if not refreshed:
             result += (
                 "\n\n⚠️ Не удалось полностью обновить данные Playerok или HoldBoost. "
-                "Выше доступные данные. Подробности: /errors."
+                "Выше доступные данные. Подробности: «⚠️ Ошибки»."
             )
         if edit_in_place:
             await edit_period(message, result, buttons=True)
@@ -256,7 +280,7 @@ def build_router(service, db, settings, reschedule):
     async def balance(message: Message):
         result, error = await service.retry("Playerok/balance", None, service.playerok.balance)
         if error:
-            await message.answer("Не удалось получить баланс Playerok. Подробности: /errors.", reply_markup=MENU)
+            await message.answer("Не удалось получить баланс Playerok. Подробности: «⚠️ Ошибки».", reply_markup=MENU)
             return
         available, frozen, pending = result
         await message.answer(
@@ -335,8 +359,7 @@ def build_router(service, db, settings, reschedule):
             f"Ежедневный отчёт: {db.setting('report_time', settings.report_time)}\n"
             f"Дубликаты: {db.setting('duplicate_mode', settings.duplicate_mode)}\n"
             f"Начало истории: {db.setting('initial_date', str(settings.initial_date or 'за 7 дней до первого запуска'))}\n"
-            "Меняются: report_time HH:MM, duplicate_mode update|skip.\n"
-            "Пример: /set report_time 12:00\n"
+            "Выберите кнопку, чтобы изменить время отчёта или режим дубликатов.\n"
             "Ключи API, адресат и часовой пояс задаются в .env с перезапуском сервиса. "
             "Ключи в чате не показываются."
         )
@@ -424,7 +447,7 @@ def build_router(service, db, settings, reschedule):
                 lambda: service.playerok.audit(start, end, service.zone),
             )
             if error:
-                await message.answer("Не удалось получить историю Playerok. Подробности: /errors.")
+                await message.answer("Не удалось получить историю Playerok. Подробности: «⚠️ Ошибки».")
                 return
             text = audit_report(result, db, start, end)
         await message.answer(text)
@@ -529,8 +552,8 @@ def build_router(service, db, settings, reschedule):
         text = service.redact(f"{type(event.exception).__name__}: {event.exception}")
         db.error("Telegram handler", text)
         await service.notify(
-            "⚠️ Ошибка обработки команды. Подробности: /errors. "
-            "Если вы заполняли форму, начните её заново через /fix или /add_expense.",
+            "⚠️ Ошибка обработки команды. Подробности: «⚠️ Ошибки». "
+            "Если вы заполняли форму, начните её заново кнопкой «✏️ Исправить день» или «➕ Расход».",
             admin=True,
         )
         return True

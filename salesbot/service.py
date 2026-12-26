@@ -144,7 +144,7 @@ class AnalyticsService:
         if await self.refresh_sales() is None:
             await self.notify(
                 "⚠️ Не удалось пересчитать прежние продажи Playerok. Старые суммы сохранены. "
-                "Повторите через /all. Подробности в /errors.",
+                "Повторите через «📈 Статистика» → «Всё время». Подробности: «⚠️ Ошибки».",
                 admin=True,
             )
         if self.db.setting("startup_history") is None:
