@@ -10,7 +10,7 @@
 curl -fsSL https://raw.githubusercontent.com/vort1xxx/buh_bot/main/install.sh | sudo bash
 ```
 
-Установщик попросит токен Telegram, ваш ID, cookies Playerok и API-ключ HoldBoost. При необходимости можно сразу указать VLESS Reality или собственный HTTPS-прокси Telegram.
+Установщик попросит токен Telegram, ваш ID, API-ключи Playerok и HoldBoost. При необходимости можно сразу указать VLESS Reality или собственный HTTPS-прокси Telegram.
 
 После установки отправьте боту `/start`.
 
@@ -41,6 +41,16 @@ sudo buh update-log
 ```
 
 Обновления проверяются каждые 30 минут. Настройки и база сохраняются.
+
+### Переход на API-ключ Playerok
+
+Выпустите ключ на [Playerok](https://playerok.com/api-keys), обновите бота и выполните:
+
+```bash
+sudo buh api-key
+```
+
+Ключ вводится скрыто и проверяется до сохранения. База и настройки остаются прежними. Если ключ уже задан, cookies не используются и не служат запасным способом входа.
 
 ### VLESS
 
